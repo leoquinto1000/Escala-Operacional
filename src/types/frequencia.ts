@@ -63,6 +63,7 @@ export interface MissaoExtraPdf {
 
 export interface ResultadoExtracaoPdf {
   arquivoNome: string;
+  opm?: string;
   numeroEscala: string;
   periodoInicioIso: string;
   periodoFimIso: string;

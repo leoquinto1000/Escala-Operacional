@@ -49,6 +49,10 @@ const getGeminiClient = () => {
 const extracaoPdfSchema = {
   type: Type.OBJECT,
   properties: {
+    opm: {
+      type: Type.STRING,
+      description: 'OPM extraída do cabeçalho do PDF (ex: 4º BPRv / 1ª Cia / 1º Pel, 4º BPRv / 1ª Cia / 2º Pel)',
+    },
     numeroEscala: {
       type: Type.STRING,
       description: 'Número da escala operacional, ex: 044/411/26',
@@ -319,27 +323,24 @@ app.post('/api/frequencia/extrair-pdf', async (req, res) => {
     const ai = getGeminiClient();
     const mesNome = MESES_NOMES[mesNum - 1];
 
-    const systemInstruction = `Você é um auditor especialista em escalas operacionais da Polícia Militar Rodoviária do Estado de São Paulo (4º BPRv / 1ª Cia / 1º Pelotão).
+    const systemInstruction = `Você é um auditor especialista em escalas operacionais da Polícia Militar do Estado de São Paulo.
 Sua tarefa é extrair com 100% de precisão visual e textual TODOS os dados da Página 1 (Grade da Escala) e Página 2 (Afastamentos e Observações) do PDF de Escala de Serviço Operacional.
 
 REGRAS ESTRITAS DE EXTRAÇÃO:
-1. DATAS DA PÁGINA 1:
+1. CABEÇALHO, OPM E DATAS DA PÁGINA 1:
+   - Identifique automaticamente a OPM no cabeçalho do PDF (ex: "4º BPRv / 1ª Cia / 1º Pel", "4º BPRv / 2ª Cia / 1º Pel") no campo "opm".
    - Leia exatamente as 7 datas das colunas do cabeçalho (ex: 1-nov-26 -> 2026-11-01, 03-ago-25 -> 2025-08-03, 05-dez-26 -> 2026-12-05).
    - Para alocacoesPagina1, extraia TODAS as alocações de TODAS as 7 colunas da Página 1 preservando a dataIso exata de cada coluna (o filtro de competência ${mesNome}/${anoNum} será aplicado automaticamente após a leitura).
    - Ignore entradas "x-x-x", "CGP II", "CGP TOR" e "ACUMULA" (não são policiais).
    - Preserve exatamente o RE com dígito conforme impresso no PDF (ex: "146877-4", "242219-A", "155419-A"). Remova "(Enc)", "(M)", "(Aux)", "(Enc/M)" e asteriscos "*" do campo nome.
    - Atenção redobrada às células com 2 ou 3 policiais empilhados na mesma caixa (ex: 330/1 ou 41.0 ou CGP I com Encarregado, Motorista e Auxiliar): extraia TODOS os policiais visíveis em cada célula!
 
-2. CÓDIGOS DE DURAÇÃO NA PÁGINA 1 (codigoCalculado):
-   - 0: duração < 8h
-   - 1: duração >= 8h e < 12h -> ADMINISTRAÇÃO (08h00 às 18h00 = 10h)
-   - 2: duração >= 12h e < 18h -> TODOS os postos operacionais DIURNO e NOTURNO:
-     * Subsetores I, II e III Diurno (04h45min às 17h00 = 12h15) -> 2
-     * Subsetor IV Diurno e 41.0 Diurno (05h45min às 18h00 = 12h15) -> 2
-     * CGP I, Apoio 41.0, 330/1, 360/1, CCO AutoBan e Equipe de Intermediária Diurno (07h45min às 20h00 = 12h15; domingos 06h45min às 19h00 = 12h15) -> 2
-     * Subsetor IV Noturno e 41.0 Noturno (16h45min às 05h00 = 12h15) -> 2
-     * CGP I, Subsetores I/II/III, 330/1, 360/1 e CCO AutoBan Noturno (17h45min às 06h00 = 12h15) -> 2
-   - 3: dobra contínua >= 18h e < 24h.
+2. CÁLCULO DINÂMICO DE HORAS NA PÁGINA 1 (codigoCalculado):
+   - Leia o horário impresso para cada posto/equipe na Página 1 e calcule a duração real em horas do turno (considerando virada de meia-noite em turnos noturnos):
+     * 0: duração inferior a 8h (< 8h)
+     * 1: duração igual ou superior a 8h e inferior a 12h (>= 8h e < 12h, ex.: 08h00 às 18h00 = 10h)
+     * 2: duração igual ou superior a 12h e inferior a 18h (>= 12h e < 18h, ex.: 04h45 às 17h, 05h45 às 18h, 07h45 às 20h, 06h45 às 19h, 11h às 23h, 16h45 às 05h, 17h45 às 06h)
+     * 3: duração ou dobra contínua igual ou superior a 18h e inferior a 24h (>= 18h e < 24h).
 
 3. TABELAS DE AFASTAMENTOS DA PÁGINA 2 (afastamentosPagina2):
    - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 02/11/2026 a 31/12/2026):

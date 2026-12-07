@@ -49,29 +49,6 @@ interface PdfFilaItem {
   extracao?: ResultadoExtracaoPdf;
 }
 
-const EXEMPLOS_NOV_2026: Array<{ url: string; nome: string }> = [
-  {
-    url: '/assets/aistudio/Escala_Op_044.11.26_-01NOV26_a_07NOV26_e70d0174.pdf',
-    nome: 'Escala Op 044.11.26 - 01NOV26 a 07NOV26.pdf',
-  },
-  {
-    url: '/assets/aistudio/Escala_Op_045.11.26_-08NOV26_a_14NOV26_8a7262ca.pdf',
-    nome: 'Escala Op 045.11.26 - 08NOV26 a 14NOV26.pdf',
-  },
-  {
-    url: '/assets/aistudio/Escala_Op_046.11.26_-15NOV26_a_21NOV26_92816159.pdf',
-    nome: 'Escala Op 046.11.26 - 15NOV26 a 21NOV26.pdf',
-  },
-  {
-    url: '/assets/aistudio/Escala_Op_047.11.26_-22NOV26_a_28NOV26_f26489f4.pdf',
-    nome: 'Escala Op 047.11.26 - 22NOV26 a 28NOV26.pdf',
-  },
-  {
-    url: '/assets/aistudio/Escala_Op_048.11.26_-29NOV26_a_05DEZ26_2cdfd391.pdf',
-    nome: 'Escala Op 048.11.26 - 29NOV26 a 05DEZ26.pdf',
-  },
-];
-
 async function fileParaBase64(file: File): Promise<string> {
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
@@ -201,7 +178,6 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [progressoAtual, setProgressoAtual] = useState(0);
   const [progressoTotal, setProgressoTotal] = useState(0);
   const [ultimoResumoLido, setUltimoResumoLido] = useState('');
-  const [carregandoExemplos, setCarregandoExemplos] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [buscaEfetivo, setBuscaEfetivo] = useState('');
   const [abaAuditoria, setAbaAuditoria] = useState<AbaAuditoria>('divergencias');
@@ -295,6 +271,11 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     setProgressoTotal(0);
   };
 
+  const opmDetectada = useMemo(() => {
+    const encontrada = extracoesConcluidas.find((ext) => ext.opm && ext.opm.trim().length > 0)?.opm;
+    return encontrada ? encontrada.trim() : '';
+  }, [extracoesConcluidas]);
+
   const handleAdicionarPdfs = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const novos: PdfFilaItem[] = [];
@@ -314,22 +295,14 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     }
 
     if (novos.length > 0) {
-      const substituindoExemplos =
-        pdfsFila.length > 0 && pdfsFila.every((p) => p.id.startsWith('ex_'));
+      setPdfsFila((prev) => {
+        const nomesExistentes = new Set(prev.map((p) => p.nome));
+        const filtrados = novos.filter((n) => !nomesExistentes.has(n.nome));
+        return [...prev, ...filtrados];
+      });
 
-      if (substituindoExemplos) {
-        limparEstadosAuditoria();
-        setPdfsFila(novos);
-      } else {
-        setPdfsFila((prev) => {
-          const nomesExistentes = new Set(prev.map((p) => p.nome));
-          const filtrados = novos.filter((n) => !nomesExistentes.has(n.nome));
-          return [...prev, ...filtrados];
-        });
-      }
-
-      // Se a fila estava vazia ou tinha apenas o exemplo Nov/26, pré-ajustar Mês/Ano pelo nome dos arquivos
-      if (pdfsFila.length === 0 || substituindoExemplos) {
+      // Se a fila estava vazia, pré-ajustar Mês/Ano pelo nome dos arquivos
+      if (pdfsFila.length === 0) {
         const compNome = detectarCompetenciaDeNomes(novos.map((n) => n.nome));
         if (compNome && (compNome.mes !== mes || compNome.ano !== ano)) {
           setMes(compNome.mes);
@@ -345,40 +318,6 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       onNotificar(`${novos.length} escala(s) PDF anexada(s). Clique em "Processar Escalas".`);
     }
     if (inputPdfRef.current) inputPdfRef.current.value = '';
-  };
-
-  const handleCarregarExemplos = async () => {
-    setCarregandoExemplos(true);
-    try {
-      const itens: PdfFilaItem[] = [];
-      for (const ex of EXEMPLOS_NOV_2026) {
-        const resp = await fetch(ex.url);
-        if (!resp.ok) {
-          throw new Error(`Não foi possível carregar ${ex.nome}`);
-        }
-        const blob = await resp.blob();
-        const file = new File([blob], ex.nome, { type: 'application/pdf' });
-        itens.push({
-          id: `ex_${ex.nome}`,
-          file,
-          nome: ex.nome,
-          tamanhoKb: Math.max(1, Math.round(file.size / 1024)),
-          status: 'pendente',
-        });
-      }
-      limparEstadosAuditoria();
-      setMes(11);
-      setAno(2026);
-      setPdfsFila(itens);
-      onNotificar('5 escalas exemplo de Novembro/2026 carregadas. Clique em "Processar Escalas".');
-    } catch (err) {
-      onNotificar(
-        err instanceof Error ? err.message : 'Falha ao carregar escalas exemplo.',
-        'erro'
-      );
-    } finally {
-      setCarregandoExemplos(false);
-    }
   };
 
   const handleUploadPlanilhaBase = async (files: FileList | null) => {
@@ -547,6 +486,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       const nomeArquivo = await exportarFrequenciaXlsx({
         mes,
         ano,
+        opm: opmDetectada || undefined,
         resultado: consolidado,
         extracoes: extracoesConcluidas,
       });
@@ -604,7 +544,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
           <div className="flex items-center gap-2">
             <CalendarDays className="w-4 h-4 text-[#ff7043]" />
             <h2 className="text-sm font-bold text-white tracking-tight">
-              Controle de Frequência (1/2 DA e AA) — 4º BPRv / 1ª Cia / 1º Pel
+              Controle de Frequência (1/2 DA e AA) — {opmDetectada || 'OPM detectada automaticamente do PDF'}
             </h2>
           </div>
           <p className="text-[11px] text-[#9aa5cc] mt-0.5">
@@ -669,21 +609,6 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               </option>
             </select>
           </div>
-
-          <button
-            type="button"
-            disabled={carregandoExemplos || processando}
-            onClick={handleCarregarExemplos}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#222744] hover:bg-[#2e3559] text-slate-200 border border-[#3a4370] transition-colors cursor-pointer disabled:opacity-50"
-            title="Carrega as 5 escalas exemplo de Novembro/2026 (044 a 048)"
-          >
-            {carregandoExemplos ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <FileText className="w-3.5 h-3.5 text-amber-400" />
-            )}
-            Carregar Exemplo (Nov/26)
-          </button>
 
           <button
             type="button"
@@ -1315,6 +1240,12 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#99CCFF] inline-block" /> Oficial
               </span>
               <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#F4B8B8] inline-block" /> Sgt
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#EAEAEA] inline-block" /> Cb
+              </span>
+              <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#FF8080] inline-block" /> Adido CPRv
               </span>
             </div>
@@ -1354,8 +1285,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               Nenhuma frequência consolidada ainda
             </p>
             <p className="text-xs text-slate-500 max-w-lg mt-1">
-              Anexe as Escalas Operacionais semanais em PDF (ou clique em{' '}
-              <strong className="text-slate-300">Carregar Exemplo (Nov/26)</strong>) e clique em{' '}
+              Anexe as Escalas Operacionais semanais em PDF e clique em{' '}
               <strong className="text-[#ff7043]">Processar Escalas</strong> para preencher a grade editável e auditar divergências antes de exportar o Excel.
             </p>
           </div>
@@ -1404,10 +1334,16 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               </thead>
               <tbody>
                 {linhasFiltradas.map((linha) => {
+                  const isSargento = /\bSGT\b/i.test(linha.postoGrad);
+                  const isCabo = /\bCB\b/i.test(linha.postoGrad);
                   const idBgClass = linha.isOficial
                     ? 'bg-[#99CCFF] text-slate-950 font-bold'
                     : linha.isAdidoCprv
                     ? 'bg-[#FF8080] text-slate-950 font-bold'
+                    : isSargento
+                    ? 'bg-[#F4B8B8] text-slate-950 font-semibold'
+                    : isCabo
+                    ? 'bg-[#EAEAEA] text-slate-950'
                     : 'bg-[#15192d] text-slate-200';
 
                   return (

@@ -42,18 +42,51 @@ const aplicarBordaIntervalo = (
 export interface ExportarFrequenciaParams {
   mes: number;
   ano: number;
+  opm?: string;
   resultado: ConsolidacaoFrequenciaResultado;
   extracoes: ResultadoExtracaoPdf[];
 }
 
+function derivarCodigoOpm(opm: string): string {
+  const m = opm.match(/4[º°]?\s*BPRv.*?(\d)[ª°º]?\s*Cia.*?(\d)[º°]?\s*Pel/i);
+  if (m) {
+    return `62004${m[1]}${m[2]}00`;
+  }
+  const mCia = opm.match(/4[º°]?\s*BPRv.*?(\d)[ª°º]?\s*Cia/i);
+  if (mCia) {
+    return `62004${mCia[1]}000`;
+  }
+  if (/4[º°]?\s*BPRv/i.test(opm)) {
+    return '620041100';
+  }
+  return '';
+}
+
+function formatarSlugOpmArquivo(opm: string): string {
+  const mPel = opm.match(/(\d)[º°]?\s*Pel/i);
+  if (mPel) return `${mPel[1]}_Pel`;
+  const limpo = opm
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return limpo.slice(0, 24) || 'OPM';
+}
+
 export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): Promise<string> {
-  const { mes, ano, resultado, extracoes } = params;
+  const { mes, ano, opm, resultado, extracoes } = params;
   const mesAbrev = MESES_ABREV[mes - 1];
   const mesNome = MESES_NOMES[mes - 1];
   const totalDiasMes = diasNoMes(mes, ano);
+  const opmFinal = (
+    opm ||
+    extracoes.find((e) => e.opm && e.opm.trim().length > 0)?.opm ||
+    '4º BPRv / 1ª Cia / 1º Pel'
+  ).trim();
+  const codOpmFinal = derivarCodigoOpm(opmFinal);
 
   const wb = new ExcelJS.Workbook();
-  wb.creator = '4º BPRv / 1ª Cia / 1º Pel';
+  wb.creator = opmFinal;
   wb.created = new Date();
 
   // =========================================================================
@@ -105,9 +138,9 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
 
   const headerBlocks: Array<{ range: string; text: string }> = [
     { range: 'J3:V3', text: 'OPM' },
-    { range: 'J4:V4', text: '4º BPRv / 1ª Cia / 1º Pel' },
+    { range: 'J4:V4', text: opmFinal },
     { range: 'W3:AE3', text: 'CÓD OPM' },
-    { range: 'W4:AE4', text: '620041100' },
+    { range: 'W4:AE4', text: codOpmFinal },
     { range: 'AF3:AI3', text: 'MÊS' },
     { range: 'AF4:AI4', text: mesAbrev },
     { range: 'AJ3:AM3', text: 'ANO' },
@@ -193,7 +226,9 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
     cellNome.font = { name: 'Arial', size: 10, bold: linha.isOficial };
     cellNome.alignment = { horizontal: 'left', vertical: 'middle' };
 
-    // Destaques de cor B:D (Oficial #99CCFF, Adido externo #FF8080)
+    // Destaques de cor B:D (Oficial #99CCFF, Adido externo #FF8080, Sargento #F4B8B8, Cabo #EAEAEA, Soldado normal)
+    const isSargento = /\bSGT\b/i.test(linha.postoGrad);
+    const isCabo = /\bCB\b/i.test(linha.postoGrad);
     if (linha.isOficial) {
       cellPosto.fill = fillSolido('99CCFF');
       cellRe.fill = fillSolido('99CCFF');
@@ -202,6 +237,14 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
       cellPosto.fill = fillSolido('FF8080');
       cellRe.fill = fillSolido('FF8080');
       cellNome.fill = fillSolido('FF8080');
+    } else if (isSargento) {
+      cellPosto.fill = fillSolido('F4B8B8');
+      cellRe.fill = fillSolido('F4B8B8');
+      cellNome.fill = fillSolido('F4B8B8');
+    } else if (isCabo) {
+      cellPosto.fill = fillSolido('EAEAEA');
+      cellRe.fill = fillSolido('EAEAEA');
+      cellNome.fill = fillSolido('EAEAEA');
     }
 
     // Colunas E..AI (Dias 1..31)
@@ -376,7 +419,7 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
 
   let ar = 1;
   wsAudit.mergeCells(`A${ar}:E${ar}`);
-  wsAudit.getCell(`A${ar}`).value = `AUDITORIA E DIVERGÊNCIAS — CONTROLE DE FREQUÊNCIA (${mesNome.toUpperCase()}/${ano}) — 4º BPRv / 1ª Cia / 1º Pel`;
+  wsAudit.getCell(`A${ar}`).value = `AUDITORIA E DIVERGÊNCIAS — CONTROLE DE FREQUÊNCIA (${mesNome.toUpperCase()}/${ano}) — ${opmFinal}`;
   wsAudit.getCell(`A${ar}`).font = { name: 'Arial', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
   wsAudit.getCell(`A${ar}`).fill = fillSolido('1B203A');
   wsAudit.getCell(`A${ar}`).alignment = { horizontal: 'left', vertical: 'middle' };
@@ -551,7 +594,8 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  const fileName = `${mesNome}-1_Pel-Unificados-${ano}.xlsx`;
+  const slugOpm = formatarSlugOpmArquivo(opmFinal);
+  const fileName = `${mesNome}-${slugOpm}-Unificados-${ano}.xlsx`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -93,6 +93,73 @@ function formatIso(ano: number, mes: number, dia: number): string {
   return `${ano}-${String(mes).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
 }
 
+function extrairIntervaloHorario(texto: string): {
+  textoOriginal: string;
+  duracaoHoras: number;
+} | null {
+  // Matches: 08h00 às 18h00, 08h00 as 18h00, 04h45min às 17h, 16h45min ás 05h, 07:45 - 20:00, 11h às 23h
+  const m = texto.match(
+    /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?/i
+  );
+  if (!m) return null;
+  const h1 = parseInt(m[1], 10);
+  const m1 = m[2] ? parseInt(m[2], 10) : 0;
+  const h2 = parseInt(m[3], 10);
+  const m2 = m[4] ? parseInt(m[4], 10) : 0;
+  if (h1 > 24 || h2 > 24 || m1 >= 60 || m2 >= 60) return null;
+
+  const startMin = h1 * 60 + m1;
+  let endMin = h2 * 60 + m2;
+  if (endMin <= startMin) {
+    endMin += 24 * 60;
+  }
+  const duracaoHoras = (endMin - startMin) / 60;
+  return {
+    textoOriginal: m[0].replace(/\s+/g, ' ').trim(),
+    duracaoHoras,
+  };
+}
+
+function calcularCodigoPorHoras(horas: number): 0 | 1 | 2 | 3 {
+  if (horas < 8) return 0;
+  if (horas < 12) return 1;
+  if (horas < 18) return 2;
+  return 3;
+}
+
+function extrairOpmCabecalho(itemsP1: PdfTextItem[], yMax: number): string {
+  const topItems = itemsP1
+    .filter((it) => it.y < yMax)
+    .sort((a, b) => (Math.abs(a.y - b.y) <= 3 ? a.x - b.x : a.y - b.y));
+
+  const linhas: Array<{ y: number; text: string }> = [];
+  for (const it of topItems) {
+    const ultima = linhas[linhas.length - 1];
+    if (ultima && Math.abs(ultima.y - it.y) <= 3) {
+      ultima.text = `${ultima.text} ${it.str}`.replace(/\s+/g, ' ').trim();
+    } else {
+      linhas.push({ y: it.y, text: it.str });
+    }
+  }
+
+  for (const l of linhas) {
+    const txt = l.text;
+    if (/POL[IÍ]CIA MILITAR|ESCALA DE SERVI/i.test(txt)) continue;
+    // Match lines like "CPRv - 4º BPRv - 1ª Cia - 1º Pel" or "4º BPRv / 1ª Cia / 2º Pel" or "12º BPM/I - 2ª Cia"
+    if (/(BPRv|BPM|Cia|Pel|CPRv|CPChq|CPA|BAEP)/i.test(txt)) {
+      const limpo = txt
+        .replace(/^CPRv\s*[-/–]\s*/i, '')
+        .replace(/\s*[-–/]\s*/g, ' / ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (limpo.length >= 4) {
+        return limpo;
+      }
+    }
+  }
+  return '';
+}
+
 function parseDataCabecalho(token: string, anoFallback: number): string | null {
   const limpo = token.trim();
   if (!limpo) return null;
@@ -461,6 +528,7 @@ export async function extrairEscalaPdfLocal(params: {
     disableFontFace: true,
   }).promise;
 
+  let opm = '';
   let numeroEscala = '';
   const datasSemanaIso: string[] = [];
   const alocacoesPagina1: AlocacaoPagina1[] = [];
@@ -553,6 +621,8 @@ export async function extrairEscalaPdfLocal(params: {
     }
 
     const yHeaderDatas = dateCandidates.reduce((acc, c) => acc + c.y, 0) / dateCandidates.length;
+    opm = extrairOpmCabecalho(items, yHeaderDatas);
+
     const colCenters = dateCandidates.map((d) => d.cx);
     const colSpacing =
       colCenters.length >= 2
@@ -592,6 +662,22 @@ export async function extrairEscalaPdfLocal(params: {
 
     const yGridTop = Math.min(yAdminHeader - 3, yHeaderDatas + 5);
 
+    // Rótulos de horários impressos na coluna esquerda (ou cabeçalho de Administração)
+    const horariosLabels: Array<{ y: number; texto: string; duracaoHoras: number }> = [];
+    for (const it of items) {
+      if (it.y < yHeaderDatas || it.y >= yFimGrade) continue;
+      if (it.x >= gridMinX && it.y >= yDiurno) continue;
+      const parsedHor = extrairIntervaloHorario(it.str);
+      if (parsedHor) {
+        horariosLabels.push({
+          y: it.y,
+          texto: parsedHor.textoOriginal,
+          duracaoHoras: parsedHor.duracaoHoras,
+        });
+      }
+    }
+    horariosLabels.sort((a, b) => a.y - b.y);
+
     // Rótulos de postos à esquerda (entre x=0 e gridMinX)
     const postosLabels = items
       .filter(
@@ -599,36 +685,86 @@ export async function extrairEscalaPdfLocal(params: {
           it.x < gridMinX &&
           it.y >= yGridTop &&
           it.y < yFimGrade &&
-          !/^(Horário|EQUIPES|\d{2}h\d{2})/i.test(it.str)
+          !/^(Horário|EQUIPES)/i.test(it.str) &&
+          !extrairIntervaloHorario(it.str)
       )
       .sort((a, b) => a.y - b.y);
 
-    const encontrarPostoMaisProximo = (y: number, turno: 'ADMINISTRACAO' | 'DIURNO' | 'NOTURNO') => {
-      if (turno === 'ADMINISTRACAO') {
-        return { posto: 'ADMINISTRAÇÃO', horario: '08h00 às 18h00' };
-      }
-      const candidatos = postosLabels.filter((lbl) =>
-        turno === 'DIURNO' ? lbl.y >= yDiurno && lbl.y < yNoturno : lbl.y >= yNoturno && lbl.y < yFimGrade
-      );
-      let melhor = candidatos[0];
-      let menorDist = Infinity;
-      for (const c of candidatos) {
-        const d = Math.abs(c.y - y);
-        if (d < menorDist) {
-          menorDist = d;
-          melhor = c;
+    const encontrarPostoEHorario = (
+      y: number,
+      turno: 'ADMINISTRACAO' | 'DIURNO' | 'NOTURNO',
+      textoCelula: string
+    ) => {
+      // 1. Verificar se a própria célula traz um horário explícito
+      const horarioInline = extrairIntervaloHorario(textoCelula);
+
+      // 2. Localizar posto mais próximo dentro do turno
+      let postoNome = 'ADMINISTRAÇÃO';
+      if (turno !== 'ADMINISTRACAO') {
+        const candidatosPosto = postosLabels.filter((lbl) =>
+          turno === 'DIURNO'
+            ? lbl.y >= yDiurno && lbl.y < yNoturno
+            : lbl.y >= yNoturno && lbl.y < yFimGrade
+        );
+        let melhorPosto = candidatosPosto[0];
+        let menorDistPosto = Infinity;
+        for (const c of candidatosPosto) {
+          const d = Math.abs(c.y - y);
+          if (d < menorDistPosto) {
+            menorDistPosto = d;
+            melhorPosto = c;
+          }
         }
+        postoNome = melhorPosto ? melhorPosto.str.replace(/[*]+/g, '').trim() : 'OPERACIONAL';
       }
-      const postoNome = melhor ? melhor.str.replace(/[*]+/g, '').trim() : 'OPERACIONAL';
-      let horario = turno === 'DIURNO' ? '07h45min às 20h' : '17h45min às 06h';
-      const upper = postoNome.toUpperCase();
-      if (turno === 'DIURNO') {
-        if (upper.includes('SUBSETOR I, II')) horario = '04h45min às 17h';
-        else if (upper.includes('SUBSETOR IV') || upper === '41.0') horario = '05h45min às 18h';
-      } else {
-        if (upper.includes('SUBSETOR IV') || upper === '41.0') horario = '16h45min às 05h';
+
+      if (horarioInline) {
+        return {
+          posto: postoNome,
+          horario: horarioInline.textoOriginal,
+          codigoCalculado: calcularCodigoPorHoras(horarioInline.duracaoHoras),
+        };
       }
-      return { posto: postoNome, horario };
+
+      // 3. Localizar o horário impresso na coluna "Horário" mais próximo dentro do mesmo turno
+      const candidatosHor = horariosLabels.filter((h) =>
+        turno === 'ADMINISTRACAO'
+          ? h.y < yDiurno
+          : turno === 'DIURNO'
+          ? h.y >= yDiurno && h.y < yNoturno
+          : h.y >= yNoturno && h.y < yFimGrade
+      );
+
+      if (candidatosHor.length > 0) {
+        let melhorHor = candidatosHor[0];
+        let menorDistHor = Infinity;
+        for (const h of candidatosHor) {
+          const d = Math.abs(h.y - y);
+          if (d < menorDistHor) {
+            menorDistHor = d;
+            melhorHor = h;
+          }
+        }
+        return {
+          posto: postoNome,
+          horario: melhorHor.texto,
+          codigoCalculado: calcularCodigoPorHoras(melhorHor.duracaoHoras),
+        };
+      }
+
+      // Fallback apenas se o PDF não imprimir coluna de horário
+      const horarioPadrao =
+        turno === 'ADMINISTRACAO'
+          ? '08h00 às 18h00'
+          : turno === 'DIURNO'
+          ? '07h45min às 20h'
+          : '17h45min às 06h';
+      const durPadrao = extrairIntervaloHorario(horarioPadrao)?.duracaoHoras ?? 12;
+      return {
+        posto: postoNome,
+        horario: horarioPadrao,
+        codigoCalculado: calcularCodigoPorHoras(durPadrao),
+      };
     };
 
     // Agrupar itens por coluna de data + linha vertical (tolerância y <= 2.8px)
@@ -699,8 +835,11 @@ export async function extrairEscalaPdfLocal(params: {
         const turno: 'ADMINISTRACAO' | 'DIURNO' | 'NOTURNO' =
           linha.y < yDiurno ? 'ADMINISTRACAO' : linha.y < yNoturno ? 'DIURNO' : 'NOTURNO';
 
-        const { posto, horario } = encontrarPostoMaisProximo(linha.y, turno);
-        const codigoCalculado: 0 | 1 | 2 | 3 = turno === 'ADMINISTRACAO' ? 1 : 2;
+        const { posto, horario, codigoCalculado } = encontrarPostoEHorario(
+          linha.y,
+          turno,
+          linha.text
+        );
 
         // NOTA: extraímos TODAS as datas da Página 1 (sem descartar outros meses/anos).
         // O filtro por competência (Mês/Ano) acontece no motor de consolidação no frontend,
@@ -885,23 +1024,24 @@ export async function extrairEscalaPdfLocal(params: {
         continue;
       }
 
-      // 3. Missões Extras (Motorista de Oficial, ENEM, Campeonato Desportivo, CCO AutoBan especial)
+      // 3. Missões Extras (Motorista de Oficial, ENEM, Campeonato Desportivo, CCO AutoBan especial ou qualquer obs com horário)
+      const horarioObs = extrairIntervaloHorario(obs.texto);
       if (
         norm.includes('motorista') ||
         norm.includes('enem') ||
         norm.includes('campeonato') ||
         norm.includes('escolta') ||
-        norm.includes('cco autoban')
+        norm.includes('cco autoban') ||
+        (horarioObs && (norm.includes('cumpre') || norm.includes('escala') || norm.includes('turno')))
       ) {
         const pms = extrairPoliciaisTexto(obs.texto);
         const datas = extrairDatasTexto(obs.texto, anoDocumento).sort();
         if (pms.length > 0 && datas.length > 0) {
-          const is12h =
-            norm.includes('enem') ||
-            norm.includes('05h45') ||
-            norm.includes('11h00') ||
-            norm.includes('11h as 23h') ||
-            norm.includes('11h às 23h');
+          const codigoSugerido: 0 | 1 | 2 | 3 = horarioObs
+            ? calcularCodigoPorHoras(horarioObs.duracaoHoras)
+            : norm.includes('enem')
+            ? 2
+            : 1;
           let obsResumo = 'MISSÃO EXTRA';
           if (norm.includes('motorista')) obsResumo = 'MOTORISTA OFICIAL';
           else if (norm.includes('enem')) obsResumo = 'ESCOLTA ENEM';
@@ -913,7 +1053,7 @@ export async function extrairEscalaPdfLocal(params: {
             policiais: pms,
             dataInicioIso: datas[0],
             dataTerminoIso: datas[datas.length - 1],
-            codigoSugerido: is12h ? 2 : 1,
+            codigoSugerido,
             observacao: obsResumo,
           });
         }
@@ -923,6 +1063,7 @@ export async function extrairEscalaPdfLocal(params: {
 
   return {
     arquivoNome: fileName,
+    opm: opm || undefined,
     numeroEscala,
     periodoInicioIso: datasSemanaIso[0] || '',
     periodoFimIso: datasSemanaIso[datasSemanaIso.length - 1] || '',

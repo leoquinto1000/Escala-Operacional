@@ -19,12 +19,14 @@ export const ModalEditarAfastamento: React.FC<ModalEditarAfastamentoProps> = ({
   const [tipo, setTipo] = useState('');
   const [inicio, setInicio] = useState('');
   const [termino, setTermino] = useState('');
+  const [erroData, setErroData] = useState('');
 
   useEffect(() => {
     if (afastamento) {
       setTipo(afastamento.tipo || afastamento.curso || '');
       setInicio(afastamento.inicio || '');
       setTermino(afastamento.termino || '');
+      setErroData('');
     }
   }, [afastamento]);
 
@@ -33,6 +35,11 @@ export const ModalEditarAfastamento: React.FC<ModalEditarAfastamentoProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!tipo.trim() || !inicio || !termino) return;
+    if (termino < inicio) {
+      setErroData('A Data de Término não pode ser anterior à Data de Início.');
+      return;
+    }
+    setErroData('');
     onSave({
       pm: afastamento.pm,
       tipo: tipo.trim(),
@@ -43,13 +50,14 @@ export const ModalEditarAfastamento: React.FC<ModalEditarAfastamentoProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 no-print">
       <div className="bg-[#1b203a] border border-[#2e3559] text-slate-100 rounded-lg w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#2e3559] bg-[#15192d]">
           <h3 className="text-sm font-bold text-amber-400">
             Editar Afastamento / Férias / Curso
           </h3>
           <button
+            type="button"
             onClick={onClose}
             className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-700/50 transition-colors"
           >
@@ -85,7 +93,10 @@ export const ModalEditarAfastamento: React.FC<ModalEditarAfastamentoProps> = ({
               <input
                 type="date"
                 value={inicio}
-                onChange={(e) => setInicio(e.target.value)}
+                onChange={(e) => {
+                  setInicio(e.target.value);
+                  setErroData('');
+                }}
                 className="w-full bg-[#15192d] border border-[#2e3559] text-white rounded px-2.5 py-1.5 text-xs focus:outline-hidden focus:border-amber-400 font-mono"
                 required
               />
@@ -95,12 +106,21 @@ export const ModalEditarAfastamento: React.FC<ModalEditarAfastamentoProps> = ({
               <input
                 type="date"
                 value={termino}
-                onChange={(e) => setTermino(e.target.value)}
+                onChange={(e) => {
+                  setTermino(e.target.value);
+                  setErroData('');
+                }}
                 className="w-full bg-[#15192d] border border-[#2e3559] text-white rounded px-2.5 py-1.5 text-xs focus:outline-hidden focus:border-amber-400 font-mono"
                 required
               />
             </div>
           </div>
+
+          {erroData && (
+            <div className="text-[11px] text-red-300 bg-red-950/60 border border-red-700/60 rounded px-2.5 py-1.5">
+              {erroData}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[#2e3559]">
             <button

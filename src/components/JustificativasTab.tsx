@@ -31,7 +31,8 @@ interface JustificativasTabProps {
   onAtualizarRegraCategoria: (index: number, novaRegra: RegraJustificativa) => void;
   onAtualizarJustificativaTexto: (index: number, novoTexto: string) => void;
   onDetectarAlteracoesAutomaticas: () => void;
-  onAbrirModalLupa: (fieldKey: string, titulo: string) => void;
+  onAbrirModalLupa: (titulo: string, onSelect: (re: string) => void) => void;
+  onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
 }
 
 export const JustificativasTab: React.FC<JustificativasTabProps> = ({
@@ -49,6 +50,7 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
   onAtualizarJustificativaTexto,
   onDetectarAlteracoesAutomaticas,
   onAbrirModalLupa,
+  onNotificar,
 }) => {
   const [dataInicio, setDataInicio] = useState('');
   const [turno1, setTurno1] = useState<'diurno' | 'noturno'>('diurno');
@@ -64,6 +66,9 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
 
   const obterDiaIdPorDataIso = (dataIso: string) => {
     if (!dataIso) return null;
+    const objPorFullDate = diasEscala.find((d) => d.fullDate === dataIso);
+    if (objPorFullDate) return objPorFullDate.id;
+
     const partes = dataIso.split('-');
     if (partes.length !== 3) return null;
     const dataObj = new Date(parseInt(partes[0], 10), parseInt(partes[1], 10) - 1, parseInt(partes[2], 10));
@@ -94,28 +99,48 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
   };
 
   const policiaisTitulares = useMemo(() => {
-    if (!dataInicio) return efetivoPM;
-    const escalados = getPoliciaisEscaladosNoDiaETurno(dataInicio, turno1);
-    return escalados.length > 0 ? escalados : efetivoPM;
-  }, [dataInicio, turno1, escalaData, efetivoPM]);
+    let base = efetivoPM;
+    if (dataInicio) {
+      const escalados = getPoliciaisEscaladosNoDiaETurno(dataInicio, turno1);
+      if (escalados.length > 0) base = escalados;
+    }
+    if (pmTitular) {
+      const jaIncluso = base.some((p) => `${p.posto} ${p.re} ${p.nome}` === pmTitular);
+      if (!jaIncluso) {
+        const encontrado = efetivoPM.find((p) => `${p.posto} ${p.re} ${p.nome}` === pmTitular);
+        if (encontrado) return [encontrado, ...base];
+      }
+    }
+    return base;
+  }, [dataInicio, turno1, escalaData, efetivoPM, diasEscala, postosDiurno, postosNoturno, pmTitular]);
 
   const policiaisSubstitutos = useMemo(() => {
-    if (!dataFim) return efetivoPM;
-    const escalados = getPoliciaisEscaladosNoDiaETurno(dataFim, turno2);
-    return escalados.length > 0 ? escalados : efetivoPM;
-  }, [dataFim, turno2, escalaData, efetivoPM]);
+    let base = efetivoPM;
+    if (dataFim) {
+      const escalados = getPoliciaisEscaladosNoDiaETurno(dataFim, turno2);
+      if (escalados.length > 0) base = escalados;
+    }
+    if (pmSubstituto) {
+      const jaIncluso = base.some((p) => `${p.posto} ${p.re} ${p.nome}` === pmSubstituto);
+      if (!jaIncluso) {
+        const encontrado = efetivoPM.find((p) => `${p.posto} ${p.re} ${p.nome}` === pmSubstituto);
+        if (encontrado) return [encontrado, ...base];
+      }
+    }
+    return base;
+  }, [dataFim, turno2, escalaData, efetivoPM, diasEscala, postosDiurno, postosNoturno, pmSubstituto]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
     if (regra === 'troca') {
       if (!dataInicio || !dataFim || !pmTitular || !pmSubstituto) {
-        alert('Selecione ambas as datas e os dois policiais para realizar a troca.');
+        onNotificar('Selecione ambas as datas e os dois policiais para realizar a troca.', 'aviso');
         return;
       }
 
       if (pmTitular === pmSubstituto && dataInicio === dataFim && turno1 === turno2) {
-        alert('Selecione policiais, datas ou turnos diferentes para realizar a permuta.');
+        onNotificar('Selecione policiais, datas ou turnos diferentes para realizar a permuta.', 'aviso');
         return;
       }
 
@@ -134,9 +159,16 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
         dataFim,
         turno2
       );
+
+      setDataInicio('');
+      setDataFim('');
+      setPmTitular('');
+      setPmSubstituto('');
+      setTurno1('diurno');
+      setTurno2('diurno');
     } else {
       if (!pmTitular) {
-        alert('Selecione o policial militar.');
+        onNotificar('Selecione o policial militar.', 'aviso');
         return;
       }
 
@@ -150,6 +182,8 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
         detalhamento || (regra === 'nocep' ? 'Policial sem CEP' : 'Outra Alteração'),
         dataInicio || 'Período Integral'
       );
+      setDataInicio('');
+      setPmTitular('');
       setDetalhamento('');
     }
   };
@@ -243,7 +277,16 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
               </select>
               <button
                 type="button"
-                onClick={() => onAbrirModalLupa('justificativa_pm1', 'Selecionar 1º Policial')}
+                onClick={() =>
+                  onAbrirModalLupa('Selecionar 1º Policial (Titular)', (re) => {
+                    if (!re) {
+                      setPmTitular('');
+                      return;
+                    }
+                    const pm = efetivoPM.find((p) => p.re === re);
+                    if (pm) setPmTitular(`${pm.posto} ${pm.re} ${pm.nome}`);
+                  })
+                }
                 className="bg-[#2e3559] hover:bg-[#ff7043] text-amber-400 hover:text-white border border-[#3b4675] rounded p-1.5 transition-colors cursor-pointer shrink-0"
               >
                 <Search className="w-3 h-3" />
@@ -314,7 +357,16 @@ export const JustificativasTab: React.FC<JustificativasTabProps> = ({
                   </select>
                   <button
                     type="button"
-                    onClick={() => onAbrirModalLupa('justificativa_pm2', 'Selecionar 2º Policial')}
+                    onClick={() =>
+                      onAbrirModalLupa('Selecionar 2º Policial (Substituto)', (re) => {
+                        if (!re) {
+                          setPmSubstituto('');
+                          return;
+                        }
+                        const pm = efetivoPM.find((p) => p.re === re);
+                        if (pm) setPmSubstituto(`${pm.posto} ${pm.re} ${pm.nome}`);
+                      })
+                    }
                     className="bg-[#2e3559] hover:bg-[#ff7043] text-amber-400 hover:text-white border border-[#3b4675] rounded p-1.5 transition-colors cursor-pointer shrink-0"
                   >
                     <Search className="w-3 h-3" />

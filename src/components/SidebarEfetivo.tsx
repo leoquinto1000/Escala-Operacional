@@ -6,8 +6,9 @@ interface SidebarEfetivoProps {
   efetivoPM: Policial[];
   onCadastrarPM: (pm: Policial) => void;
   onEditarPM: (pm: Policial) => void;
-  onRemoverPM: (re: string) => void;
+  onRemoverPM: (pm: Policial) => void;
   onRecarregarEfetivo: () => void;
+  onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
 }
 
 const PELOTOES_DISPONIVEIS = ['1º Pelotão', '2º Pelotão', '3º Pelotão', 'TOR', 'Outros'];
@@ -18,6 +19,7 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
   onEditarPM,
   onRemoverPM,
   onRecarregarEfetivo,
+  onNotificar,
 }) => {
   // Form states
   const [posto, setPosto] = useState('Sd PM');
@@ -33,12 +35,20 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!re.trim() || !nome.trim()) return;
+    const reLimpo = re.trim().toUpperCase();
+    const nomeLimpo = nome.trim();
+    if (!reLimpo || !nomeLimpo) return;
+
+    const jaExiste = efetivoPM.some((p) => p.re.trim().toUpperCase() === reLimpo);
+    if (jaExiste) {
+      onNotificar(`Já existe um policial cadastrado com o RE ${reLimpo}.`, 'erro');
+      return;
+    }
 
     onCadastrarPM({
       posto,
-      re: re.trim(),
-      nome: nome.trim(),
+      re: reLimpo,
+      nome: nomeLimpo,
       cep,
       pelotao,
     });
@@ -287,13 +297,9 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (confirm(`Deseja realmente remover ${pm.posto} ${pm.re} ${pm.nome}?`)) {
-                        onRemoverPM(pm.re);
-                      }
-                    }}
+                    onClick={() => onRemoverPM(pm)}
                     title="Remover Policial"
-                    className="text-red-400 hover:text-red-300 p-1 hover:bg-slate-700/50 rounded transition-colors"
+                    className="text-red-400 hover:text-red-300 p-1 hover:bg-slate-700/50 rounded transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

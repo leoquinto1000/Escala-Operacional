@@ -5,16 +5,24 @@ import { X, Save } from 'lucide-react';
 interface ModalEditarPMProps {
   isOpen: boolean;
   pm: Policial | null;
+  efetivoPM: Policial[];
   onClose: () => void;
   onSave: (pmAtualizado: Policial, reAntigo: string) => void;
 }
 
-export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({ isOpen, pm, onClose, onSave }) => {
+export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({
+  isOpen,
+  pm,
+  efetivoPM,
+  onClose,
+  onSave,
+}) => {
   const [posto, setPosto] = useState('Sd PM');
   const [re, setRe] = useState('');
   const [nome, setNome] = useState('');
   const [cep, setCep] = useState<'sim' | 'nao'>('sim');
   const [pelotao, setPelotao] = useState('1º Pelotão');
+  const [erroRE, setErroRE] = useState('');
 
   useEffect(() => {
     if (pm) {
@@ -23,6 +31,7 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({ isOpen, pm, onClos
       setNome(pm.nome);
       setCep(pm.cep || 'sim');
       setPelotao(pm.pelotao || '1º Pelotão');
+      setErroRE('');
     }
   }, [pm]);
 
@@ -30,12 +39,25 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({ isOpen, pm, onClos
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!re.trim() || !nome.trim()) return;
+    const reLimpo = re.trim().toUpperCase();
+    const nomeLimpo = nome.trim();
+    if (!reLimpo || !nomeLimpo) return;
+
+    const reDuplicado =
+      reLimpo !== pm.re.trim().toUpperCase() &&
+      efetivoPM.some((p) => p.re.trim().toUpperCase() === reLimpo);
+
+    if (reDuplicado) {
+      setErroRE(`Já existe outro policial cadastrado com o RE ${reLimpo}.`);
+      return;
+    }
+
+    setErroRE('');
     onSave(
       {
         posto,
-        re: re.trim(),
-        nome: nome.trim(),
+        re: reLimpo,
+        nome: nomeLimpo,
         cep,
         pelotao,
       },
@@ -44,13 +66,14 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({ isOpen, pm, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 no-print">
       <div className="bg-[#1b203a] border border-[#2e3559] text-slate-100 rounded-lg w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#2e3559] bg-[#15192d]">
           <h3 className="text-sm font-bold text-amber-400 flex items-center gap-2">
             Editar Cadastro do Policial
           </h3>
           <button
+            type="button"
             onClick={onClose}
             className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-700/50 transition-colors"
           >
@@ -81,10 +104,18 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({ isOpen, pm, onClos
             <input
               type="text"
               value={re}
-              onChange={(e) => setRe(e.target.value)}
+              onChange={(e) => {
+                setRe(e.target.value);
+                setErroRE('');
+              }}
               className="w-full bg-[#15192d] border border-[#2e3559] text-white rounded px-2.5 py-1.5 text-xs focus:outline-hidden focus:border-amber-400 font-mono"
               required
             />
+            {erroRE && (
+              <div className="mt-1.5 text-[11px] text-red-300 bg-red-950/60 border border-red-700/60 rounded px-2 py-1">
+                {erroRE}
+              </div>
+            )}
           </div>
 
           <div>

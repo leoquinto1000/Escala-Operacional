@@ -31,6 +31,7 @@ export interface Justificativa {
   pm: string;
   rePM?: string;
   diaId?: string;
+  dataIso?: string;
   regra: RegraJustificativa;
   tipo: string;
   inicio: string;
@@ -58,4 +59,8 @@ export interface EscalaArquivada {
   alteracoesJustificadas: Justificativa[];
   postosOcultados: string[];
   diasEscala: DiaEscala[];
+  postosDiurno?: PostoServico[];
+  postosNoturno?: PostoServico[];
+  slotsOcultados?: string[];
+  manualCorOverrides?: Record<string, string>;
 }

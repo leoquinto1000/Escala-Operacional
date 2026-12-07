@@ -8,9 +8,9 @@ interface ConfigurarEquipesProps {
   efetivoPM: Policial[];
   equipesCadastradas: Record<string, Record<string, string>>;
   onSalvarModeloEquipe: (eqSigla: string, keyModelo: string, selectedRE: string) => void;
-  onAtualizarPosto: (turno: 'diurno' | 'noturno', id: string, campo: 'name' | 'horario', valor: string) => void;
+  onAtualizarPosto: (turno: 'diurno' | 'noturno' | 'ambos', id: string, campo: 'name' | 'horario', valor: string) => void;
   onExcluirPosto: (id: string) => void;
-  onAbrirModalLupa: (fieldKey: string, titulo: string) => void;
+  onAbrirModalLupa: (titulo: string, onSelect: (re: string) => void) => void;
 }
 
 export const ConfigurarEquipes: React.FC<ConfigurarEquipesProps> = ({
@@ -103,8 +103,13 @@ export const ConfigurarEquipes: React.FC<ConfigurarEquipesProps> = ({
                           type="text"
                           value={pNome}
                           onChange={(e) => {
-                            if (pDiurno) onAtualizarPosto('diurno', p.id, 'name', e.target.value);
-                            if (pNoturno) onAtualizarPosto('noturno', p.id, 'name', e.target.value);
+                            if (pDiurno && pNoturno) {
+                              onAtualizarPosto('ambos', p.id, 'name', e.target.value);
+                            } else if (pDiurno) {
+                              onAtualizarPosto('diurno', p.id, 'name', e.target.value);
+                            } else if (pNoturno) {
+                              onAtualizarPosto('noturno', p.id, 'name', e.target.value);
+                            }
                           }}
                           className="w-full bg-transparent font-bold text-amber-400 text-xs px-1 py-0.5 rounded hover:bg-[#1b203a] focus:bg-[#1b203a] border-none focus:outline-hidden"
                           title="Clique para editar o nome da função"
@@ -160,8 +165,8 @@ export const ConfigurarEquipes: React.FC<ConfigurarEquipesProps> = ({
                                   type="button"
                                   onClick={() =>
                                     onAbrirModalLupa(
-                                      `eq_${equipeSelecionada}_${keyModelo}`,
-                                      `Equipe ${equipeSelecionada} - Diurno: ${p.name} (${slotLabel})`
+                                      `Equipe ${equipeSelecionada} - Diurno: ${p.name} (${slotLabel})`,
+                                      (re) => onSalvarModeloEquipe(equipeSelecionada, keyModelo, re)
                                     )
                                   }
                                   title="Pesquisar com Lupa"
@@ -218,8 +223,8 @@ export const ConfigurarEquipes: React.FC<ConfigurarEquipesProps> = ({
                                   type="button"
                                   onClick={() =>
                                     onAbrirModalLupa(
-                                      `eq_${equipeSelecionada}_${keyModelo}`,
-                                      `Equipe ${equipeSelecionada} - Noturno: ${p.name} (${slotLabel})`
+                                      `Equipe ${equipeSelecionada} - Noturno: ${p.name} (${slotLabel})`,
+                                      (re) => onSalvarModeloEquipe(equipeSelecionada, keyModelo, re)
                                     )
                                   }
                                   title="Pesquisar com Lupa"

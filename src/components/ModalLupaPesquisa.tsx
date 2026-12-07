@@ -37,7 +37,7 @@ export const ModalLupaPesquisa: React.FC<ModalLupaPesquisaProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 no-print">
       <div className="bg-[#1b203a] border border-[#2e3559] text-slate-100 rounded-lg w-full max-w-lg shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-in fade-in zoom-in-95 duration-150">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#2e3559] bg-[#15192d]">
           <div>

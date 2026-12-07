@@ -11,6 +11,7 @@ interface AfastamentosTabProps {
   onEditarAfastamento: (categoria: 'ferias' | 'cursos' | 'folgas', index: number) => void;
   onRemoverAfastamento: (categoria: 'ferias' | 'cursos' | 'folgas', index: number) => void;
   onResetarAfastamentosGeral: () => void;
+  onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
 }
 
 export const AfastamentosTab: React.FC<AfastamentosTabProps> = ({
@@ -22,6 +23,7 @@ export const AfastamentosTab: React.FC<AfastamentosTabProps> = ({
   onEditarAfastamento,
   onRemoverAfastamento,
   onResetarAfastamentosGeral,
+  onNotificar,
 }) => {
   const [pmSelect, setPmSelect] = useState('manual');
   const [pmManual, setPmManual] = useState('');
@@ -53,6 +55,11 @@ export const AfastamentosTab: React.FC<AfastamentosTabProps> = ({
     const pmFinal = pmSelect === 'manual' ? pmManual.trim() : pmSelect;
     if (!pmFinal || !tipo.trim() || !inicio || !termino) return;
 
+    if (termino < inicio) {
+      onNotificar('A Data de Término não pode ser anterior à Data de Início.', 'erro');
+      return;
+    }
+
     onAdicionarAfastamento(categoria, {
       pm: pmFinal,
       tipo: tipo.trim(),
@@ -61,6 +68,7 @@ export const AfastamentosTab: React.FC<AfastamentosTabProps> = ({
       termino,
     });
 
+    setPmSelect('manual');
     setPmManual('');
     setTipo('');
     setInicio('');

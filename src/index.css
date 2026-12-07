@@ -39,16 +39,25 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   cursor: pointer;
 }
 
+.print-only {
+  display: none;
+}
+
 @media print {
   @page {
     size: A4 landscape;
     margin: 6mm;
   }
 
+  html,
   body {
     background-color: #ffffff !important;
     color: #000000 !important;
     font-size: 8pt !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   .no-print {
@@ -59,6 +68,34 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     display: block !important;
   }
 
+  .print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  .print-modal-card {
+    max-width: none !important;
+    width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    border: none !important;
+  }
+
+  .print-modal-body {
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
   .table-print {
     width: 100% !important;
     border-collapse: collapse !important;
@@ -67,21 +104,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 
   .table-print th,
   .table-print td {
-    background-color: #ffffff !important;
-    color: #000000 !important;
-    border: 1px solid #000000 !important;
-    padding: 3px 2px !important;
-  }
-
-  .select-print-clean {
-    border: none !important;
-    background: transparent !important;
-    color: #000000 !important;
-    appearance: none !important;
-    font-weight: 600 !important;
-    padding: 0 !important;
-    margin-bottom: 2px !important;
-    font-size: 7.5pt !important;
+    border: 1px solid #334155 !important;
+    padding: 3px 4px !important;
   }
 }
-

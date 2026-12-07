@@ -41,9 +41,27 @@ interface EscalaGeralProps {
   onOcultarSlotPosto: (turno: 'diurno' | 'noturno', postId: string, slot: number) => void;
   onRestaurarSlotsOcultosGeral: () => void;
   onDefinirCorManualCelula: (fieldKey: string, classeCor: string) => void;
-  onAbrirModalLupa: (fieldKey: string, titulo: string) => void;
+  onAbrirModalLupa: (titulo: string, onSelect: (re: string) => void) => void;
   onAbrirModalCriarPosto: () => void;
 }
+
+const parseOcultadoKey = (key: string) => {
+  const match = key.match(/^(diurno|noturno)_(.+)_(dom|seg|ter|qua|qui|sex|sab)_p(\d+)$/);
+  if (!match) return null;
+  return {
+    turno: match[1] as 'diurno' | 'noturno',
+    postId: match[2],
+    diaId: match[3],
+    slot: match[4],
+  };
+};
+
+const formatIsoToBr = (iso?: string) => {
+  if (!iso || !iso.includes('-')) return '';
+  const [y, m, d] = iso.split('-');
+  if (!y || !m || !d) return '';
+  return `${d}/${m}/${y}`;
+};
 
 export const EscalaGeral: React.FC<EscalaGeralProps> = ({
   postosDiurno,
@@ -86,37 +104,56 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
     if (!rePM) return false;
     const pmObj = efetivoPM.find((p) => p.re === rePM);
     if (!pmObj) return false;
-    const nomeCompletoStr = `${pmObj.posto} ${pmObj.re} ${pmObj.nome}`;
+    const nomeCompletoStr = `${pmObj.posto} ${pmObj.re} ${pmObj.nome}`.trim().toLowerCase();
 
     const diaObj = diasEscala.find((d) => d.id === diaId);
     if (!diaObj) return false;
 
-    const [diaNum, mesAbrev] = diaObj.date.split('-');
-    const mesesMap: Record<string, string> = {
-      Jan: '01',
-      Fev: '02',
-      Mar: '03',
-      Abr: '04',
-      Mai: '05',
-      Jun: '06',
-      Jul: '07',
-      Ago: '08',
-      Set: '09',
-      Out: '10',
-      Nov: '11',
-      Dez: '12',
-    };
-    const anoAtual = new Date().getFullYear();
-    const dataVerifTime = new Date(
-      anoAtual,
-      parseInt(mesesMap[mesAbrev] || '1', 10) - 1,
-      parseInt(diaNum, 10)
-    ).getTime();
+    let dataVerifTime = 0;
+    if (diaObj.fullDate && diaObj.fullDate.includes('-')) {
+      const [y, m, d] = diaObj.fullDate.split('-');
+      dataVerifTime = new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10)).getTime();
+    } else {
+      const [diaNum, mesAbrev] = diaObj.date.split('-');
+      const mesesMap: Record<string, string> = {
+        Jan: '01',
+        Fev: '02',
+        Mar: '03',
+        Abr: '04',
+        Mai: '05',
+        Jun: '06',
+        Jul: '07',
+        Ago: '08',
+        Set: '09',
+        Out: '10',
+        Nov: '11',
+        Dez: '12',
+      };
+      const anoAtual = new Date().getFullYear();
+      dataVerifTime = new Date(
+        anoAtual,
+        parseInt(mesesMap[mesAbrev] || '1', 10) - 1,
+        parseInt(diaNum, 10)
+      ).getTime();
+    }
 
     const listaAfastamentosGeral = [...feriasDados, ...cursosDados, ...folgasDados];
+    const rePattern = /\d{5,6}-[\dA-Za-z]/;
+    const reLower = rePM.trim().toLowerCase();
+    const nomeLower = pmObj.nome.trim().toLowerCase();
 
     for (const af of listaAfastamentosGeral) {
-      const atendePM = af.pm.includes(rePM) || af.pm.includes(pmObj.nome) || af.pm === nomeCompletoStr;
+      const afPmStr = (af.pm || '').trim();
+      const afPmLower = afPmStr.toLowerCase();
+
+      // If afastamento contains a RE, match strictly by RE to avoid partial name false positives
+      let atendePM = false;
+      if (rePattern.test(afPmStr)) {
+        atendePM = afPmLower.includes(reLower);
+      } else {
+        atendePM = afPmLower === nomeCompletoStr || afPmLower === nomeLower;
+      }
+
       if (!atendePM) continue;
 
       let t1 = 0;
@@ -132,7 +169,7 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
         t2 = new Date(parseInt(y2, 10), parseInt(m2, 10) - 1, parseInt(d2, 10)).getTime();
       }
 
-      if (dataVerifTime >= t1 && dataVerifTime <= t2) return true;
+      if (t1 > 0 && t2 > 0 && dataVerifTime >= t1 && dataVerifTime <= t2) return true;
     }
     return false;
   };
@@ -150,12 +187,22 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
 
     const diaObj = diasEscala.find((d) => d.id === diaId);
     const dataTexto = diaObj ? diaObj.date : '';
+    const dataBr = formatIsoToBr(diaObj?.fullDate);
+    const dataIso = diaObj?.fullDate || '';
 
     const alteracao = alteracoesJustificadas.find((a) => {
       const coincideRE = a.rePM === re || a.pm.includes(re);
+      if (!coincideRE) return false;
+
+      const inicioStr = a.inicio || '';
       const coincideDia =
-        a.diaId === diaId || a.inicio.includes(diaId) || (dataTexto && a.inicio.includes(dataTexto));
-      return coincideRE && coincideDia;
+        a.diaId === diaId ||
+        a.diaId === 'geral' ||
+        inicioStr === 'Período Integral' ||
+        (dataIso !== '' && a.dataIso === dataIso) ||
+        (dataBr !== '' && inicioStr.includes(dataBr)) ||
+        (dataTexto !== '' && inicioStr.includes(dataTexto));
+      return coincideDia;
     });
 
     if (alteracao) {
@@ -180,15 +227,27 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
     return `PM ${slot}:`;
   };
 
-  // Check if any scheduled officer has leave conflict in this period
+  // Check if any visible scheduled officer has a leave conflict in this period (counted once per shift)
   let conflitosCount = 0;
   diasEscala.forEach((dia) => {
-    [...postosDiurno, ...postosNoturno].forEach((p) => {
+    postosDiurno.forEach((p) => {
       [1, 2, 3].forEach((slot) => {
+        if (isSlotOculto('diurno', p.id, slot)) return;
         const keyD = `diurno_${p.id}_${dia.id}_p${slot}`;
+        if (postosOcultados.includes(keyD)) return;
+        if (escalaData[keyD] && policialEstaAfastadoNoDia(escalaData[keyD], dia.id)) {
+          conflitosCount++;
+        }
+      });
+    });
+    postosNoturno.forEach((p) => {
+      [1, 2, 3].forEach((slot) => {
+        if (isSlotOculto('noturno', p.id, slot)) return;
         const keyN = `noturno_${p.id}_${dia.id}_p${slot}`;
-        if (escalaData[keyD] && policialEstaAfastadoNoDia(escalaData[keyD], dia.id)) conflitosCount++;
-        if (escalaData[keyN] && policialEstaAfastadoNoDia(escalaData[keyN], dia.id)) conflitosCount++;
+        if (postosOcultados.includes(keyN)) return;
+        if (escalaData[keyN] && policialEstaAfastadoNoDia(escalaData[keyN], dia.id)) {
+          conflitosCount++;
+        }
       });
     });
   });
@@ -364,8 +423,8 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
                                   type="button"
                                   onClick={() =>
                                     onAbrirModalLupa(
-                                      fieldKey,
-                                      `${p.name} (${dia.label} - ${slotLabel})`
+                                      `${p.name} (${dia.label} - ${slotLabel})`,
+                                      (re) => onSelectServico(fieldKey, re)
                                     )
                                   }
                                   title="Pesquisar Policial na Lupa"
@@ -524,11 +583,11 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
           </div>
           <div className="flex flex-wrap gap-1">
             {postosOcultados.map((key) => {
-              const partes = key.split('_');
-              const t = partes[0];
-              const pId = partes[1];
-              const diaId = partes[2];
-              const slot = partes[3]?.replace('p', '');
+              const parsed = parseOcultadoKey(key);
+              const t = parsed ? parsed.turno : 'diurno';
+              const pId = parsed ? parsed.postId : key;
+              const diaId = parsed ? parsed.diaId : '';
+              const slot = parsed ? parsed.slot : '';
 
               const list = t === 'diurno' ? postosDiurno : postosNoturno;
               const pObj = list.find((p) => p.id === pId);
@@ -540,7 +599,7 @@ export const EscalaGeral: React.FC<EscalaGeralProps> = ({
                   key={key}
                   className="bg-slate-800 text-slate-200 px-2 py-0.5 rounded text-[10px] flex items-center gap-1 border border-slate-700"
                 >
-                  [{t.substring(0, 1).toUpperCase()}] {pNome} ({diaObj?.label} - Vaga {slot})
+                  [{t.substring(0, 1).toUpperCase()}] {pNome} ({diaObj?.label || diaId} - Vaga {slot})
                   <button
                     onClick={() => onRemoverOcultacaoEspecifica(key)}
                     className="hover:text-red-400 ml-1"

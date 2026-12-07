@@ -273,8 +273,17 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       }),
     });
 
-    const data = await resp.json().catch(() => ({}));
+    const contentType = resp.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? await resp.json().catch(() => ({}))
+      : {};
+
     if (!resp.ok) {
+      if (resp.status === 404 && !data.error) {
+        throw new Error(
+          'Rota /api/frequencia/extrair-pdf não encontrada (HTTP 404). Recarregue a página para conectar ao servidor atualizado.'
+        );
+      }
       throw new Error(data.error || `Erro HTTP ${resp.status} ao extrair ${item.nome}`);
     }
     return data as ResultadoExtracaoPdf;

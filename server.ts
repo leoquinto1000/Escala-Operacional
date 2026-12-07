@@ -206,6 +206,30 @@ const extracaoPdfSchema = {
   ],
 };
 
+function extractApiErrorInfo(err: unknown): { status: number; message: string } {
+  const rawMessage =
+    err instanceof Error ? err.message : 'Erro inesperado ao processar o PDF com Gemini.';
+  let status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: number }).status) || 0
+      : 0;
+  let cleanMessage = rawMessage;
+
+  try {
+    const parsed = JSON.parse(rawMessage);
+    const inner = parsed?.error || parsed;
+    if (inner?.code && !status) status = Number(inner.code) || 0;
+    if (inner?.message) cleanMessage = String(inner.message);
+  } catch {
+    // rawMessage is already plain text
+  }
+
+  return {
+    status: status >= 400 && status < 600 ? status : 500,
+    message: cleanMessage,
+  };
+}
+
 async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -213,20 +237,21 @@ async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T
       return await fn();
     } catch (err: unknown) {
       lastError = err;
-      const status =
-        typeof err === 'object' && err !== null && 'status' in err
-          ? Number((err as { status?: number }).status)
-          : 0;
-      const retryable = status === 429 || status === 503 || status === 500 || status === 0;
+      const { status } = extractApiErrorInfo(err);
+      const retryable = status === 429 || status === 503 || status === 500;
       if (!retryable || attempt === maxRetries - 1) {
         throw err;
       }
-      const delayMs = 1200 * Math.pow(2, attempt);
+      const delayMs = 1500 * Math.pow(2, attempt);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw lastError;
 }
+
+app.get('/api/frequencia/health', (_req, res) => {
+  res.json({ ok: true, service: 'frequencia-api' });
+});
 
 app.post('/api/frequencia/extrair-pdf', async (req, res) => {
   try {
@@ -294,9 +319,9 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
    - missoesExtras: extraia missões especiais citadas nas observações (ex: motorista de Oficial 08h-18h -> codigoSugerido 1; Campeonato Desportivo -> codigoSugerido 1; Escolta ENEM 05h45 às 18h -> codigoSugerido 2; CCO AutoBan 11h às 23h -> codigoSugerido 2).
    - adidosExternos: extraia todos os policiais listados nos itens fixos (06 a 20) como adidos/à disposição de EM/P2, EM/P4, EM/SetCor ou CPRv.`;
 
-    const response = await callWithRetry(() =>
+    const solicitarExtracao = (modelName: string) =>
       ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: modelName,
         contents: {
           parts: [
             {
@@ -315,8 +340,22 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
           responseMimeType: 'application/json',
           responseSchema: extracaoPdfSchema,
         },
-      })
-    );
+      });
+
+    let response;
+    try {
+      response = await callWithRetry(() => solicitarExtracao('gemini-4-hydrogen'), 2);
+    } catch (primaryErr) {
+      const { status } = extractApiErrorInfo(primaryErr);
+      if (status === 503 || status === 429) {
+        console.warn(
+          `[API /api/frequencia/extrair-pdf] gemini-4-hydrogen indisponível (${status}), tentando gemini-3.1-flash-lite...`
+        );
+        response = await callWithRetry(() => solicitarExtracao('gemini-3.1-flash-lite'), 2);
+      } else {
+        throw primaryErr;
+      }
+    }
 
     const rawText = (response.text ?? '').trim();
     if (!rawText) {
@@ -331,13 +370,12 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
     });
   } catch (err: unknown) {
     console.error('[API /api/frequencia/extrair-pdf] Erro:', err);
-    const message =
-      err instanceof Error ? err.message : 'Erro inesperado ao processar o PDF com Gemini.';
-    const status =
-      typeof err === 'object' && err !== null && 'status' in err
-        ? Number((err as { status?: number }).status) || 500
-        : 500;
-    res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    const { status, message } = extractApiErrorInfo(err);
+    const mensagemAmigavel =
+      status === 503
+        ? 'O serviço do modelo Gemini está temporariamente sobrecarregado (503). Aguarde alguns segundos e clique em Processar novamente.'
+        : message;
+    res.status(status).json({ error: mensagemAmigavel });
   }
 });
 

@@ -34,6 +34,7 @@ import {
 } from '../utils/frequenciaEngine';
 import { parsePlanilhaBase } from '../utils/planilhaBaseParser';
 import { exportarFrequenciaXlsx } from '../utils/exportarFrequenciaXlsx';
+import { extrairEscalaPdfNoNavegador } from '../utils/pdfEscalaBrowserParser';
 
 interface ControleFrequenciaTabProps {
   onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
@@ -348,10 +349,16 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     item: PdfFilaItem,
     modo: 'local' | 'gemini'
   ): Promise<ResultadoExtracaoPdf> => {
+    // Leitura Direta roda 100% no navegador (sem depender de backend / sem erro 404 na Vercel)
+    if (modo === 'local') {
+      return extrairEscalaPdfNoNavegador({
+        file: item.file,
+        ano,
+      });
+    }
+
     const pdfBase64 = await fileParaBase64(item.file);
-    const endpoint =
-      modo === 'local' ? '/api/frequencia/extrair-pdf-local' : '/api/frequencia/extrair-pdf';
-    const apiUrl = new URL(endpoint, window.location.origin).toString();
+    const apiUrl = new URL('/api/frequencia/extrair-pdf', window.location.origin).toString();
     const resp = await fetch(apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -365,6 +372,11 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
 
     const contentType = resp.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
+      if (resp.status === 404) {
+        throw new Error(
+          'Rota da IA Gemini indisponível nesta hospedagem (HTTP 404). Selecione o motor "Leitura Direta PDF (Sem Cota)", que funciona 100% no navegador.'
+        );
+      }
       const rawBody = (await resp.text().catch(() => ''))
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')

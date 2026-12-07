@@ -684,7 +684,9 @@ export function consolidarFrequenciaMensal(
           numeroObs: troca.numeroObs,
           textoOriginal: troca.textoOriginal,
           datasRelevantesIso: datasNoMes,
-          ativo: regrasAtivas[sig] ?? true,
+          // Escalas semanais geralmente já imprimem a troca em azul na Pág. 1;
+          // iniciar desmarcado evita inverter duas vezes (o conferidor marca apenas se a Pág. 1 não refletir a troca).
+          ativo: regrasAtivas[sig] ?? false,
           trocaDados: troca,
         });
       }
@@ -711,7 +713,7 @@ export function consolidarFrequenciaMensal(
           numeroObs: missao.numeroObs,
           textoOriginal: missao.textoOriginal,
           datasRelevantesIso: datasNoMes,
-          ativo: regrasAtivas[sig] ?? true,
+          ativo: regrasAtivas[sig] ?? false,
           missaoDados: missao,
         });
       }

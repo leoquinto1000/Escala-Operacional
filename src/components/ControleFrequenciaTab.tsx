@@ -83,6 +83,98 @@ async function fileParaBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
+const MESES_FILENAME_MAP: Record<string, number> = {
+  JAN: 1,
+  FEV: 2,
+  MAR: 3,
+  ABR: 4,
+  MAI: 5,
+  JUN: 6,
+  JUL: 7,
+  AGO: 8,
+  SET: 9,
+  OUT: 10,
+  NOV: 11,
+  DEZ: 12,
+};
+
+function detectarCompetenciaDeNomes(nomes: string[]): { mes: number; ano: number } | null {
+  const contagem = new Map<string, number>();
+  for (const nome of nomes) {
+    const upper = nome.toUpperCase();
+    const matches = upper.matchAll(
+      /\d{1,2}\s*(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)(\d{2,4})/g
+    );
+    let achou = false;
+    for (const m of matches) {
+      const mesNum = MESES_FILENAME_MAP[m[1]];
+      let anoNum = parseInt(m[2], 10);
+      if (anoNum < 100) anoNum += 2000;
+      if (mesNum && anoNum >= 2020 && anoNum <= 2040) {
+        const key = `${anoNum}-${mesNum}`;
+        contagem.set(key, (contagem.get(key) || 0) + 1);
+        achou = true;
+      }
+    }
+    if (!achou) {
+      const mNum = upper.match(/\.(\d{2})\.(\d{2})\b/);
+      if (mNum) {
+        const mesNum = parseInt(mNum[1], 10);
+        const anoNum = 2000 + parseInt(mNum[2], 10);
+        if (mesNum >= 1 && mesNum <= 12 && anoNum >= 2020 && anoNum <= 2040) {
+          const key = `${anoNum}-${mesNum}`;
+          contagem.set(key, (contagem.get(key) || 0) + 1);
+        }
+      }
+    }
+  }
+  let melhorKey = '';
+  let melhorCount = 0;
+  for (const [k, v] of contagem.entries()) {
+    if (v > melhorCount) {
+      melhorCount = v;
+      melhorKey = k;
+    }
+  }
+  if (!melhorKey) return null;
+  const [anoStr, mesStr] = melhorKey.split('-');
+  return { ano: parseInt(anoStr, 10), mes: parseInt(mesStr, 10) };
+}
+
+function detectarCompetenciaDeExtracoes(
+  extracoes: ResultadoExtracaoPdf[]
+): { mes: number; ano: number; diasCount: number } | null {
+  const contagem = new Map<string, number>();
+  for (const ext of extracoes) {
+    for (const iso of ext.datasSemanaIso || []) {
+      const m = iso.match(/^(\d{4})-(\d{2})-\d{2}$/);
+      if (!m) continue;
+      const key = `${parseInt(m[1], 10)}-${parseInt(m[2], 10)}`;
+      contagem.set(key, (contagem.get(key) || 0) + 1);
+    }
+  }
+  let melhorKey = '';
+  let melhorCount = 0;
+  for (const [k, v] of contagem.entries()) {
+    if (v > melhorCount) {
+      melhorCount = v;
+      melhorKey = k;
+    }
+  }
+  if (!melhorKey) return null;
+  const [anoStr, mesStr] = melhorKey.split('-');
+  return { ano: parseInt(anoStr, 10), mes: parseInt(mesStr, 10), diasCount: melhorCount };
+}
+
+function contarAlocacoesNaCompetencia(
+  ext: ResultadoExtracaoPdf,
+  mesAlvo: number,
+  anoAlvo: number
+): number {
+  const prefix = `${anoAlvo}-${String(mesAlvo).padStart(2, '0')}-`;
+  return (ext.alocacoesPagina1 || []).filter((a) => (a.dataIso || '').startsWith(prefix)).length;
+}
+
 type AbaAuditoria = 'divergencias' | 'novos' | 'regras' | 'conflitos';
 
 export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ onNotificar }) => {
@@ -103,8 +195,12 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [edicoesManuais, setEdicoesManuais] = useState<Record<string, CodigoFrequencia>>({});
   const [observacoesManuais, setObservacoesManuais] = useState<Record<string, string>>({});
 
+  const [modoLeitura, setModoLeitura] = useState<'local' | 'gemini'>('local');
   const [processando, setProcessando] = useState(false);
   const [progressoTexto, setProgressoTexto] = useState('');
+  const [progressoAtual, setProgressoAtual] = useState(0);
+  const [progressoTotal, setProgressoTotal] = useState(0);
+  const [ultimoResumoLido, setUltimoResumoLido] = useState('');
   const [carregandoExemplos, setCarregandoExemplos] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [buscaEfetivo, setBuscaEfetivo] = useState('');
@@ -174,6 +270,31 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     return { somaMeiaDA, somaAA };
   }, [consolidado.linhas]);
 
+  const competenciaDetectadaPdfs = useMemo(
+    () => detectarCompetenciaDeExtracoes(extracoesConcluidas),
+    [extracoesConcluidas]
+  );
+
+  const totalAlocacoesNoMesSelecionado = useMemo(
+    () =>
+      extracoesConcluidas.reduce(
+        (acc, ext) => acc + contarAlocacoesNaCompetencia(ext, mes, ano),
+        0
+      ),
+    [extracoesConcluidas, mes, ano]
+  );
+
+  const limparEstadosAuditoria = () => {
+    setDecisoesRE({});
+    setNovosConfirmados({});
+    setRegrasAtivas({});
+    setEdicoesManuais({});
+    setObservacoesManuais({});
+    setUltimoResumoLido('');
+    setProgressoAtual(0);
+    setProgressoTotal(0);
+  };
+
   const handleAdicionarPdfs = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const novos: PdfFilaItem[] = [];
@@ -193,11 +314,34 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     }
 
     if (novos.length > 0) {
-      setPdfsFila((prev) => {
-        const nomesExistentes = new Set(prev.map((p) => p.nome));
-        const filtrados = novos.filter((n) => !nomesExistentes.has(n.nome));
-        return [...prev, ...filtrados];
-      });
+      const substituindoExemplos =
+        pdfsFila.length > 0 && pdfsFila.every((p) => p.id.startsWith('ex_'));
+
+      if (substituindoExemplos) {
+        limparEstadosAuditoria();
+        setPdfsFila(novos);
+      } else {
+        setPdfsFila((prev) => {
+          const nomesExistentes = new Set(prev.map((p) => p.nome));
+          const filtrados = novos.filter((n) => !nomesExistentes.has(n.nome));
+          return [...prev, ...filtrados];
+        });
+      }
+
+      // Se a fila estava vazia ou tinha apenas o exemplo Nov/26, pré-ajustar Mês/Ano pelo nome dos arquivos
+      if (pdfsFila.length === 0 || substituindoExemplos) {
+        const compNome = detectarCompetenciaDeNomes(novos.map((n) => n.nome));
+        if (compNome && (compNome.mes !== mes || compNome.ano !== ano)) {
+          setMes(compNome.mes);
+          setAno(compNome.ano);
+          onNotificar(
+            `${novos.length} escala(s) anexada(s) e competência ajustada para ${MESES_ABREV[compNome.mes - 1]}/${compNome.ano}. Clique em "Processar Escalas".`
+          );
+          if (inputPdfRef.current) inputPdfRef.current.value = '';
+          return;
+        }
+      }
+
       onNotificar(`${novos.length} escala(s) PDF anexada(s). Clique em "Processar Escalas".`);
     }
     if (inputPdfRef.current) inputPdfRef.current.value = '';
@@ -222,6 +366,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
           status: 'pendente',
         });
       }
+      limparEstadosAuditoria();
       setMes(11);
       setAno(2026);
       setPdfsFila(itens);
@@ -260,9 +405,15 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     }
   };
 
-  const extrairUmPdf = async (item: PdfFilaItem): Promise<ResultadoExtracaoPdf> => {
+  const extrairUmPdf = async (
+    item: PdfFilaItem,
+    modo: 'local' | 'gemini'
+  ): Promise<ResultadoExtracaoPdf> => {
     const pdfBase64 = await fileParaBase64(item.file);
-    const resp = await fetch('/api/frequencia/extrair-pdf', {
+    const endpoint =
+      modo === 'local' ? '/api/frequencia/extrair-pdf-local' : '/api/frequencia/extrair-pdf';
+    const apiUrl = new URL(endpoint, window.location.origin).toString();
+    const resp = await fetch(apiUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -274,16 +425,19 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     });
 
     const contentType = resp.headers.get('content-type') || '';
-    const data = contentType.includes('application/json')
-      ? await resp.json().catch(() => ({}))
-      : {};
+    if (!contentType.includes('application/json')) {
+      const rawBody = (await resp.text().catch(() => ''))
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const trecho = rawBody ? ` — "${rawBody.slice(0, 120)}"` : '';
+      throw new Error(
+        `Servidor retornou resposta não-JSON (HTTP ${resp.status}) em ${resp.url || apiUrl}${trecho}`
+      );
+    }
 
+    const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      if (resp.status === 404 && !data.error) {
-        throw new Error(
-          'Rota /api/frequencia/extrair-pdf não encontrada (HTTP 404). Recarregue a página para conectar ao servidor atualizado.'
-        );
-      }
       throw new Error(data.error || `Erro HTTP ${resp.status} ao extrair ${item.nome}`);
     }
     return data as ResultadoExtracaoPdf;
@@ -300,12 +454,16 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     }
 
     setProcessando(true);
+    setProgressoTotal(alvos.length);
+    setProgressoAtual(0);
+    setUltimoResumoLido('');
     let sucessos = 0;
     let falhas = 0;
+    const resultadosLote: ResultadoExtracaoPdf[] = [];
 
     for (let i = 0; i < alvos.length; i++) {
       const item = alvos[i];
-      setProgressoTexto(`Analisando ${i + 1}/${alvos.length}: ${item.nome}`);
+      setProgressoTexto(`Lendo ${i + 1} de ${alvos.length}: ${item.nome}`);
       setPdfsFila((prev) =>
         prev.map((p) =>
           p.id === item.id ? { ...p, status: 'processando', erroMensagem: undefined } : p
@@ -313,8 +471,13 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       );
 
       try {
-        const resultado = await extrairUmPdf(item);
+        const resultado = await extrairUmPdf(item, modoLeitura);
         sucessos++;
+        resultadosLote.push(resultado);
+        setProgressoAtual(i + 1);
+        setUltimoResumoLido(
+          `Escala ${resultado.numeroEscala || item.nome} (${formatarDataBr(resultado.periodoInicioIso)} a ${formatarDataBr(resultado.periodoFimIso)}): +${resultado.alocacoesPagina1.length} turnos Pág.1, ${resultado.afastamentosPagina2.length} afastamentos Pág.2.`
+        );
         setPdfsFila((prev) =>
           prev.map((p) =>
             p.id === item.id
@@ -322,8 +485,13 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               : p
           )
         );
+        // Yield briefly so the user sees the progress bar and 31-day grid update week by week
+        if (i < alvos.length - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 260));
+        }
       } catch (err) {
         falhas++;
+        setProgressoAtual(i + 1);
         const msg = err instanceof Error ? err.message : 'Erro ao processar PDF.';
         setPdfsFila((prev) =>
           prev.map((p) =>
@@ -335,6 +503,27 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
 
     setProcessando(false);
     setProgressoTexto('');
+
+    // Auto-ajustar Mês/Ano se as escalas recém-lidas não tiverem nenhum dia na competência selecionada
+    if (resultadosLote.length > 0) {
+      const alocacoesNaCompAtual = resultadosLote.reduce(
+        (acc, r) => acc + contarAlocacoesNaCompetencia(r, mes, ano),
+        0
+      );
+      const compDetectada = detectarCompetenciaDeExtracoes(resultadosLote);
+      if (
+        alocacoesNaCompAtual === 0 &&
+        compDetectada &&
+        (compDetectada.mes !== mes || compDetectada.ano !== ano)
+      ) {
+        setMes(compDetectada.mes);
+        setAno(compDetectada.ano);
+        onNotificar(
+          `${sucessos} escala(s) lida(s)! Competência ajustada automaticamente para ${MESES_ABREV[compDetectada.mes - 1]}/${compDetectada.ano} conforme as datas dos PDFs.`
+        );
+        return;
+      }
+    }
 
     if (falhas === 0) {
       onNotificar(`${sucessos} escala(s) PDF extraída(s) e consolidada(s) com sucesso!`);
@@ -460,6 +649,27 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
             />
           </div>
 
+          {/* Motor de Leitura */}
+          <div className="flex items-center gap-1.5 bg-[#0f1322] border border-[#2e3559] rounded px-2.5 py-1.5">
+            <label htmlFor="freq-modo" className="text-[11px] font-semibold text-[#9aa5cc]">
+              MOTOR:
+            </label>
+            <select
+              id="freq-modo"
+              value={modoLeitura}
+              disabled={processando}
+              onChange={(e) => setModoLeitura(e.target.value as 'local' | 'gemini')}
+              className="bg-transparent text-xs font-bold text-emerald-300 outline-none cursor-pointer disabled:opacity-50"
+            >
+              <option value="local" className="bg-[#15192d] text-white">
+                Leitura Direta PDF (Sem Cota)
+              </option>
+              <option value="gemini" className="bg-[#15192d] text-white">
+                IA Gemini (API)
+              </option>
+            </select>
+          </div>
+
           <button
             type="button"
             disabled={carregandoExemplos || processando}
@@ -486,7 +696,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            {processando ? 'Extraindo PDFs...' : 'Processar Escalas'}
+            {processando ? 'Lendo Escalas...' : 'Processar Escalas'}
           </button>
 
           <button
@@ -505,14 +715,60 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         </div>
       </div>
 
-      {/* Progresso de Extração */}
-      {processando && (
-        <div className="bg-amber-950/40 border border-amber-500/40 rounded-lg px-3.5 py-2 flex items-center gap-2.5 text-xs text-amber-200">
-          <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
-          <span className="font-semibold">{progressoTexto || 'Processando escalas...'}</span>
-          <span className="text-amber-300/80 text-[11px] ml-auto">
-            Extraindo Página 1 (Diurno/Noturno/Adm) e Página 2 (Afastamentos/Observações)
-          </span>
+      {/* Progresso ao Vivo da Leitura (atualiza a grade conforme cada escala é lida) */}
+      {(processando || ultimoResumoLido) && (
+        <div
+          className={`rounded-lg px-3.5 py-2.5 border flex flex-col gap-1.5 transition-all ${
+            processando
+              ? 'bg-amber-950/40 border-amber-500/50 text-amber-100'
+              : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              {processando ? (
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span className="font-bold">
+                {processando
+                  ? progressoTexto || 'Processando escalas...'
+                  : `Leitura concluída (${extracoesConcluidas.length}/${pdfsFila.length} escalas na grade)`}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 text-[11px]">
+              <span>
+                PMs na grade: <strong className="text-white">{consolidado.linhas.length}</strong>
+              </span>
+              <span>
+                1/2 DA: <strong className="text-amber-300">{resumoTotais.somaMeiaDA}</strong>
+              </span>
+              <span>
+                AA: <strong className="text-emerald-300">{resumoTotais.somaAA}</strong>
+              </span>
+              {progressoTotal > 0 && (
+                <span className="font-mono font-bold text-white">
+                  {Math.round((progressoAtual / progressoTotal) * 100)}%
+                </span>
+              )}
+            </div>
+          </div>
+
+          {progressoTotal > 0 && (
+            <div className="w-full h-1.5 bg-[#0f1322] rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  processando ? 'bg-[#ff7043]' : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.round((progressoAtual / progressoTotal) * 100)}%` }}
+              />
+            </div>
+          )}
+
+          {ultimoResumoLido && (
+            <p className="text-[11px] opacity-90">{ultimoResumoLido}</p>
+          )}
         </div>
       )}
 
@@ -544,7 +800,10 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 <button
                   type="button"
                   disabled={processando}
-                  onClick={() => setPdfsFila([])}
+                  onClick={() => {
+                    setPdfsFila([]);
+                    limparEstadosAuditoria();
+                  }}
                   className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-red-400 hover:bg-red-950/60 cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -605,15 +864,25 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                     )}
                     <div className="min-w-0">
                       <p className="text-slate-200 font-medium truncate">{item.nome}</p>
-                      {item.status === 'concluido' && item.extracao && (
-                        <p className="text-[10px] text-emerald-400/90">
-                          Escala {item.extracao.numeroEscala || '-'} •{' '}
-                          {formatarDataBr(item.extracao.periodoInicioIso)} a{' '}
-                          {formatarDataBr(item.extracao.periodoFimIso)} •{' '}
-                          {item.extracao.alocacoesPagina1.length} alocações Pág.1,{' '}
-                          {item.extracao.afastamentosPagina2.length} afastamentos Pág.2
-                        </p>
-                      )}
+                      {item.status === 'concluido' && item.extracao && (() => {
+                        const noMes = contarAlocacoesNaCompetencia(item.extracao, mes, ano);
+                        const foraDaComp =
+                          item.extracao.alocacoesPagina1.length > 0 && noMes === 0;
+                        return (
+                          <p
+                            className={`text-[10px] ${
+                              foraDaComp ? 'text-amber-400' : 'text-emerald-400/90'
+                            }`}
+                          >
+                            Escala {item.extracao.numeroEscala || '-'} •{' '}
+                            {formatarDataBr(item.extracao.periodoInicioIso)} a{' '}
+                            {formatarDataBr(item.extracao.periodoFimIso)} •{' '}
+                            {foraDaComp
+                              ? `0 turnos em ${MESES_ABREV[mes - 1]}/${ano} (${item.extracao.alocacoesPagina1.length} turnos em outro mês/ano)`
+                              : `${noMes} turnos em ${MESES_ABREV[mes - 1]}/${ano}, ${item.extracao.afastamentosPagina2.length} afastamentos Pág.2`}
+                          </p>
+                        );
+                      })()}
                       {item.status === 'erro' && (
                         <p className="text-[10px] text-red-400 truncate" title={item.erroMensagem}>
                           {item.erroMensagem}
@@ -720,6 +989,39 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
           )}
         </div>
       </div>
+
+      {/* Aviso de Divergência de Competência (PDFs de outro mês/ano) */}
+      {extracoesConcluidas.length > 0 &&
+        competenciaDetectadaPdfs &&
+        (competenciaDetectadaPdfs.mes !== mes || competenciaDetectadaPdfs.ano !== ano) &&
+        totalAlocacoesNoMesSelecionado === 0 && (
+          <div className="bg-amber-950/50 border border-amber-500/60 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-amber-100">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Os PDFs processados pertencem a{' '}
+                <strong className="text-white">
+                  {MESES_ABREV[competenciaDetectadaPdfs.mes - 1]}/{competenciaDetectadaPdfs.ano}
+                </strong>
+                , mas a competência selecionada no topo está em{' '}
+                <strong className="text-amber-300">
+                  {MESES_ABREV[mes - 1]}/{ano}
+                </strong>
+                . Por isso nenhum turno foi lançado na grade.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMes(competenciaDetectadaPdfs.mes);
+                setAno(competenciaDetectadaPdfs.ano);
+              }}
+              className="px-3 py-1.5 rounded text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer transition-colors"
+            >
+              Mudar para {MESES_ABREV[competenciaDetectadaPdfs.mes - 1]}/{competenciaDetectadaPdfs.ano}
+            </button>
+          </div>
+        )}
 
       {/* Bloco de Alertas e Divergências (Auditoria Interativa) */}
       {(totalAlertas > 0 || extracoesConcluidas.length > 0) && (
@@ -892,6 +1194,9 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                   </p>
                 ) : (
                   <div className="space-y-1.5">
+                    <p className="text-[11px] text-slate-400 pb-1">
+                      As trocas já impressas em azul na Página 1 da escala já constam aplicadas na grade — marque a caixa abaixo somente se precisar <strong className="text-slate-200">inverter/aplicar manualmente</strong> alguma troca ou missão que não foi lançada na Página 1.
+                    </p>
                     {consolidado.regrasObservacoes.map((reg) => (
                       <label
                         key={reg.id}

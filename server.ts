@@ -2,13 +2,17 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { extrairEscalaPdfLocal } from './server/pdfEscalaParser';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const portArgIdx = process.argv.indexOf('--port');
+const cliPort = portArgIdx !== -1 ? Number(process.argv[portArgIdx + 1]) : 0;
+const PORT =
+  cliPort || (process.env.NODE_ENV === 'production' ? Number(process.env.PORT) || 3000 : 3000);
 
 app.use(express.json({ limit: '50mb' }));
 
@@ -253,6 +257,44 @@ app.get('/api/frequencia/health', (_req, res) => {
   res.json({ ok: true, service: 'frequencia-api' });
 });
 
+app.post('/api/frequencia/extrair-pdf-local', async (req, res) => {
+  try {
+    const { fileName, pdfBase64, mes, ano } = req.body as {
+      fileName?: string;
+      pdfBase64?: string;
+      mes?: number;
+      ano?: number;
+    };
+
+    if (!pdfBase64 || typeof pdfBase64 !== 'string') {
+      res.status(400).json({ error: 'Arquivo PDF em base64 não fornecido.' });
+      return;
+    }
+
+    const mesNum = Number(mes);
+    const anoNum = Number(ano);
+    if (!Number.isInteger(mesNum) || mesNum < 1 || mesNum > 12 || !Number.isInteger(anoNum)) {
+      res.status(400).json({ error: 'Mês ou ano de competência inválido.' });
+      return;
+    }
+
+    const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+    const resultado = await extrairEscalaPdfLocal({
+      pdfBuffer,
+      fileName: fileName || 'escala.pdf',
+      mes: mesNum,
+      ano: anoNum,
+    });
+
+    res.json(resultado);
+  } catch (err: unknown) {
+    console.error('[API /api/frequencia/extrair-pdf-local] Erro:', err);
+    const msg =
+      err instanceof Error ? err.message : 'Erro ao interpretar a estrutura do PDF.';
+    res.status(500).json({ error: msg });
+  }
+});
+
 app.post('/api/frequencia/extrair-pdf', async (req, res) => {
   try {
     const { fileName, pdfBase64, mes, ano } = req.body as {
@@ -282,8 +324,8 @@ Sua tarefa é extrair com 100% de precisão visual e textual TODOS os dados da P
 
 REGRAS ESTRITAS DE EXTRAÇÃO:
 1. DATAS DA PÁGINA 1:
-   - Leia exatamente as 7 datas das colunas do cabeçalho (ex: 1-nov-26 -> 2026-11-01, 29-nov-26 -> 2026-11-29, 05-dez-26 -> 2026-12-05).
-   - Para alocacoesPagina1, extraia TODAS as alocações das colunas cujas datas pertencem ao mês de competência (${mesNome}/${anoNum}, mês ${String(mesNum).padStart(2, '0')}/${anoNum}). IGNORE colunas de outros meses em alocacoesPagina1.
+   - Leia exatamente as 7 datas das colunas do cabeçalho (ex: 1-nov-26 -> 2026-11-01, 03-ago-25 -> 2025-08-03, 05-dez-26 -> 2026-12-05).
+   - Para alocacoesPagina1, extraia TODAS as alocações de TODAS as 7 colunas da Página 1 preservando a dataIso exata de cada coluna (o filtro de competência ${mesNome}/${anoNum} será aplicado automaticamente após a leitura).
    - Ignore entradas "x-x-x", "CGP II", "CGP TOR" e "ACUMULA" (não são policiais).
    - Preserve exatamente o RE com dígito conforme impresso no PDF (ex: "146877-4", "242219-A", "155419-A"). Remova "(Enc)", "(M)", "(Aux)", "(Enc/M)" e asteriscos "*" do campo nome.
    - Atenção redobrada às células com 2 ou 3 policiais empilhados na mesma caixa (ex: 330/1 ou 41.0 ou CGP I com Encarregado, Motorista e Auxiliar): extraia TODOS os policiais visíveis em cada célula!
@@ -319,7 +361,7 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
    - missoesExtras: extraia missões especiais citadas nas observações (ex: motorista de Oficial 08h-18h -> codigoSugerido 1; Campeonato Desportivo -> codigoSugerido 1; Escolta ENEM 05h45 às 18h -> codigoSugerido 2; CCO AutoBan 11h às 23h -> codigoSugerido 2).
    - adidosExternos: extraia todos os policiais listados nos itens fixos (06 a 20) como adidos/à disposição de EM/P2, EM/P4, EM/SetCor ou CPRv.`;
 
-    const solicitarExtracao = (modelName: string) =>
+    const solicitarExtracao = (modelName: string, useThinkingLevel: boolean) =>
       ai.models.generateContent({
         model: modelName,
         contents: {
@@ -339,19 +381,24 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
           systemInstruction,
           responseMimeType: 'application/json',
           responseSchema: extracaoPdfSchema,
+          ...(useThinkingLevel
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
+            : {}),
         },
       });
 
     let response;
+    let modeloUsado = 'gemini-4-hydrogen';
     try {
-      response = await callWithRetry(() => solicitarExtracao('gemini-4-hydrogen'), 2);
+      response = await callWithRetry(() => solicitarExtracao('gemini-4-hydrogen', true), 2);
     } catch (primaryErr) {
-      const { status } = extractApiErrorInfo(primaryErr);
-      if (status === 503 || status === 429) {
-        console.warn(
-          `[API /api/frequencia/extrair-pdf] gemini-4-hydrogen indisponível (${status}), tentando gemini-3.1-flash-lite...`
-        );
-        response = await callWithRetry(() => solicitarExtracao('gemini-3.1-flash-lite'), 2);
+      const { status, message } = extractApiErrorInfo(primaryErr);
+      console.warn(
+        `[API /api/frequencia/extrair-pdf] gemini-4-hydrogen falhou (${status}): ${message}. Tentando gemini-3.1-flash-lite...`
+      );
+      if (status === 503 || status === 429 || status === 404 || status === 500) {
+        modeloUsado = 'gemini-3.1-flash-lite';
+        response = await callWithRetry(() => solicitarExtracao('gemini-3.1-flash-lite', false), 2);
       } else {
         throw primaryErr;
       }
@@ -359,23 +406,37 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
 
     const rawText = (response.text ?? '').trim();
     if (!rawText) {
-      res.status(502).json({ error: 'O modelo não retornou dados estruturados para este PDF.' });
+      res.status(500).json({ error: 'O modelo não retornou dados estruturados para este PDF.' });
       return;
     }
 
     const parsed = JSON.parse(rawText);
     res.json({
       arquivoNome: fileName || 'escala.pdf',
+      modeloUsado,
       ...parsed,
     });
   } catch (err: unknown) {
     console.error('[API /api/frequencia/extrair-pdf] Erro:', err);
     const { status, message } = extractApiErrorInfo(err);
-    const mensagemAmigavel =
-      status === 503
-        ? 'O serviço do modelo Gemini está temporariamente sobrecarregado (503). Aguarde alguns segundos e clique em Processar novamente.'
-        : message;
-    res.status(status).json({ error: mensagemAmigavel });
+    // Avoid returning 403/502/503/504 directly because reverse-proxy nginx intercepts those codes with HTML error pages
+    const safeHttpStatus =
+      status === 503 || status === 429
+        ? 429
+        : status === 403 || status === 502 || status === 504
+        ? 500
+        : status;
+    const isQuotaExceeded =
+      status === 429 &&
+      (message.toLowerCase().includes('quota') || message.toLowerCase().includes('free_tier'));
+    const mensagemAmigavel = isQuotaExceeded
+      ? 'Cota gratuita diária da API Gemini atingida (429). Use o modo "Leitura Direta do PDF (Sem Cota)" ou selecione uma chave com faturamento em Settings > Secrets.'
+      : status === 503
+      ? 'O serviço do modelo Gemini está temporariamente sobrecarregado (503). Você pode usar o modo "Leitura Direta do PDF (Sem Cota)" ou tentar novamente em instantes.'
+      : status === 403
+      ? 'Chave da API Gemini sem permissão (403). Verifique a chave em Settings > Secrets.'
+      : message;
+    res.status(safeHttpStatus).json({ error: mensagemAmigavel, upstreamStatus: status });
   }
 });
 

@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@layer utilities {
+  .pm-troca {
+    color: #ffffff !important;
+    border: 2px solid #0288d1 !important;
+    background-color: #0d47a1 !important;
+    box-shadow: 0 0 8px rgba(2, 136, 209, 0.8) !important;
+    font-weight: 700 !important;
+  }
+
+  .pm-nocep {
+    color: #ffffff !important;
+    border: 2px solid #d32f2f !important;
+    background-color: #b71c1c !important;
+    box-shadow: 0 0 8px rgba(211, 47, 47, 0.8) !important;
+    font-weight: 700 !important;
+  }
+
+  .pm-outros {
+    color: #ffffff !important;
+    border: 2px solid #388e3c !important;
+    background-color: #1b5e20 !important;
+    box-shadow: 0 0 8px rgba(56, 142, 60, 0.8) !important;
+    font-weight: 700 !important;
+  }
+
+  .pm-conflito-afastamento {
+    color: #ffffff !important;
+    border: 2px solid #ff9800 !important;
+    background-color: #592d07 !important;
+    box-shadow: 0 0 8px rgba(255, 152, 0, 0.8) !important;
+    font-weight: 700 !important;
+  }
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(1);
+  cursor: pointer;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 6mm;
+  }
+
+  body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    font-size: 8pt !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .table-print {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 8pt !important;
+  }
+
+  .table-print th,
+  .table-print td {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    border: 1px solid #000000 !important;
+    padding: 3px 2px !important;
+  }
+
+  .select-print-clean {
+    border: none !important;
+    background: transparent !important;
+    color: #000000 !important;
+    appearance: none !important;
+    font-weight: 600 !important;
+    padding: 0 !important;
+    margin-bottom: 2px !important;
+    font-size: 7.5pt !important;
+  }
+}
+

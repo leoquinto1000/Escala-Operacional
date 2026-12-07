@@ -1,0 +1,6 @@
+{
+  "name": "Escala Operacional Multi-Pelotão - 4º BPRv",
+  "description": "Sistema de gestão e confecção de escala operacional de policiamento rodoviário com controle de efetivo, equipes, afastamentos e justificativas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

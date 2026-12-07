@@ -1,0 +1,1200 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  CalendarDays,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
+import {
+  CodigoFrequencia,
+  RegistroPlanilhaBase,
+  ResultadoExtracaoPdf,
+} from '../types/frequencia';
+import {
+  CODIGOS_DISPONIVEIS,
+  consolidarFrequenciaMensal,
+  diasNoMes,
+  formatarDataBr,
+  isFimDeSemana,
+  MESES_ABREV,
+  MESES_NOMES,
+} from '../utils/frequenciaEngine';
+import { parsePlanilhaBase } from '../utils/planilhaBaseParser';
+import { exportarFrequenciaXlsx } from '../utils/exportarFrequenciaXlsx';
+
+interface ControleFrequenciaTabProps {
+  onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
+}
+
+interface PdfFilaItem {
+  id: string;
+  file: File;
+  nome: string;
+  tamanhoKb: number;
+  status: 'pendente' | 'processando' | 'concluido' | 'erro';
+  erroMensagem?: string;
+  extracao?: ResultadoExtracaoPdf;
+}
+
+const EXEMPLOS_NOV_2026: Array<{ url: string; nome: string }> = [
+  {
+    url: '/assets/aistudio/Escala_Op_044.11.26_-01NOV26_a_07NOV26_e70d0174.pdf',
+    nome: 'Escala Op 044.11.26 - 01NOV26 a 07NOV26.pdf',
+  },
+  {
+    url: '/assets/aistudio/Escala_Op_045.11.26_-08NOV26_a_14NOV26_8a7262ca.pdf',
+    nome: 'Escala Op 045.11.26 - 08NOV26 a 14NOV26.pdf',
+  },
+  {
+    url: '/assets/aistudio/Escala_Op_046.11.26_-15NOV26_a_21NOV26_92816159.pdf',
+    nome: 'Escala Op 046.11.26 - 15NOV26 a 21NOV26.pdf',
+  },
+  {
+    url: '/assets/aistudio/Escala_Op_047.11.26_-22NOV26_a_28NOV26_f26489f4.pdf',
+    nome: 'Escala Op 047.11.26 - 22NOV26 a 28NOV26.pdf',
+  },
+  {
+    url: '/assets/aistudio/Escala_Op_048.11.26_-29NOV26_a_05DEZ26_2cdfd391.pdf',
+    nome: 'Escala Op 048.11.26 - 29NOV26 a 05DEZ26.pdf',
+  },
+];
+
+async function fileParaBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+type AbaAuditoria = 'divergencias' | 'novos' | 'regras' | 'conflitos';
+
+export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ onNotificar }) => {
+  const [mes, setMes] = useState<number>(11); // NOV padrão
+  const [ano, setAno] = useState<number>(2026);
+
+  const [pdfsFila, setPdfsFila] = useState<PdfFilaItem[]>([]);
+  const [planilhaBase, setPlanilhaBase] = useState<RegistroPlanilhaBase[]>([]);
+  const [planilhaBaseInfo, setPlanilhaBaseInfo] = useState<{
+    nomeArquivo: string;
+    aba: string;
+    total: number;
+  } | null>(null);
+
+  const [decisoesRE, setDecisoesRE] = useState<Record<string, 'base' | 'pdf'>>({});
+  const [novosConfirmados, setNovosConfirmados] = useState<Record<string, boolean>>({});
+  const [regrasAtivas, setRegrasAtivas] = useState<Record<string, boolean>>({});
+  const [edicoesManuais, setEdicoesManuais] = useState<Record<string, CodigoFrequencia>>({});
+  const [observacoesManuais, setObservacoesManuais] = useState<Record<string, string>>({});
+
+  const [processando, setProcessando] = useState(false);
+  const [progressoTexto, setProgressoTexto] = useState('');
+  const [carregandoExemplos, setCarregandoExemplos] = useState(false);
+  const [exportando, setExportando] = useState(false);
+  const [buscaEfetivo, setBuscaEfetivo] = useState('');
+  const [abaAuditoria, setAbaAuditoria] = useState<AbaAuditoria>('divergencias');
+
+  const inputPdfRef = useRef<HTMLInputElement | null>(null);
+  const inputExcelRef = useRef<HTMLInputElement | null>(null);
+
+  const extracoesConcluidas = useMemo(
+    () => pdfsFila.filter((p) => p.status === 'concluido' && p.extracao).map((p) => p.extracao!),
+    [pdfsFila]
+  );
+
+  const totalDiasMes = useMemo(() => diasNoMes(mes, ano), [mes, ano]);
+
+  const consolidado = useMemo(
+    () =>
+      consolidarFrequenciaMensal({
+        mes,
+        ano,
+        extracoes: extracoesConcluidas,
+        planilhaBase,
+        decisoesRE,
+        novosConfirmados,
+        regrasAtivas,
+        edicoesManuais,
+        observacoesManuais,
+      }),
+    [
+      mes,
+      ano,
+      extracoesConcluidas,
+      planilhaBase,
+      decisoesRE,
+      novosConfirmados,
+      regrasAtivas,
+      edicoesManuais,
+      observacoesManuais,
+    ]
+  );
+
+  const linhasFiltradas = useMemo(() => {
+    const q = buscaEfetivo.trim().toLowerCase();
+    if (!q) return consolidado.linhas;
+    return consolidado.linhas.filter(
+      (l) =>
+        l.nome.toLowerCase().includes(q) ||
+        l.re.toLowerCase().includes(q) ||
+        l.postoGrad.toLowerCase().includes(q) ||
+        l.observacao.toLowerCase().includes(q)
+    );
+  }, [consolidado.linhas, buscaEfetivo]);
+
+  const totalAlertas =
+    consolidado.divergenciasRE.length +
+    consolidado.policiaisNovos.length +
+    consolidado.regrasObservacoes.length +
+    consolidado.conflitos.length;
+
+  const resumoTotais = useMemo(() => {
+    let somaMeiaDA = 0;
+    let somaAA = 0;
+    for (const l of consolidado.linhas) {
+      somaMeiaDA += l.meiaDA;
+      somaAA += l.aa;
+    }
+    return { somaMeiaDA, somaAA };
+  }, [consolidado.linhas]);
+
+  const handleAdicionarPdfs = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const novos: PdfFilaItem[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f.name.toLowerCase().endsWith('.pdf') && f.type !== 'application/pdf') {
+        onNotificar(`Arquivo "${f.name}" ignorado: envie apenas arquivos PDF.`, 'aviso');
+        continue;
+      }
+      novos.push({
+        id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+        file: f,
+        nome: f.name,
+        tamanhoKb: Math.max(1, Math.round(f.size / 1024)),
+        status: 'pendente',
+      });
+    }
+
+    if (novos.length > 0) {
+      setPdfsFila((prev) => {
+        const nomesExistentes = new Set(prev.map((p) => p.nome));
+        const filtrados = novos.filter((n) => !nomesExistentes.has(n.nome));
+        return [...prev, ...filtrados];
+      });
+      onNotificar(`${novos.length} escala(s) PDF anexada(s). Clique em "Processar Escalas".`);
+    }
+    if (inputPdfRef.current) inputPdfRef.current.value = '';
+  };
+
+  const handleCarregarExemplos = async () => {
+    setCarregandoExemplos(true);
+    try {
+      const itens: PdfFilaItem[] = [];
+      for (const ex of EXEMPLOS_NOV_2026) {
+        const resp = await fetch(ex.url);
+        if (!resp.ok) {
+          throw new Error(`Não foi possível carregar ${ex.nome}`);
+        }
+        const blob = await resp.blob();
+        const file = new File([blob], ex.nome, { type: 'application/pdf' });
+        itens.push({
+          id: `ex_${ex.nome}`,
+          file,
+          nome: ex.nome,
+          tamanhoKb: Math.max(1, Math.round(file.size / 1024)),
+          status: 'pendente',
+        });
+      }
+      setMes(11);
+      setAno(2026);
+      setPdfsFila(itens);
+      onNotificar('5 escalas exemplo de Novembro/2026 carregadas. Clique em "Processar Escalas".');
+    } catch (err) {
+      onNotificar(
+        err instanceof Error ? err.message : 'Falha ao carregar escalas exemplo.',
+        'erro'
+      );
+    } finally {
+      setCarregandoExemplos(false);
+    }
+  };
+
+  const handleUploadPlanilhaBase = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    try {
+      const { registros, abaUtilizada } = await parsePlanilhaBase(file);
+      setPlanilhaBase(registros);
+      setPlanilhaBaseInfo({
+        nomeArquivo: file.name,
+        aba: abaUtilizada,
+        total: registros.length,
+      });
+      onNotificar(
+        `Planilha base "${file.name}" importada (${registros.length} policiais da aba ${abaUtilizada}).`
+      );
+    } catch (err) {
+      onNotificar(
+        err instanceof Error ? err.message : 'Erro ao ler planilha base (.xls/.xlsx).',
+        'erro'
+      );
+    } finally {
+      if (inputExcelRef.current) inputExcelRef.current.value = '';
+    }
+  };
+
+  const extrairUmPdf = async (item: PdfFilaItem): Promise<ResultadoExtracaoPdf> => {
+    const pdfBase64 = await fileParaBase64(item.file);
+    const resp = await fetch('/api/frequencia/extrair-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: item.nome,
+        pdfBase64,
+        mes,
+        ano,
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || `Erro HTTP ${resp.status} ao extrair ${item.nome}`);
+    }
+    return data as ResultadoExtracaoPdf;
+  };
+
+  const handleProcessarPdfs = async (reprocessarTodos = false) => {
+    const alvos = reprocessarTodos
+      ? pdfsFila
+      : pdfsFila.filter((p) => p.status !== 'concluido');
+
+    if (alvos.length === 0) {
+      onNotificar('Todas as escalas anexadas já foram processadas.', 'aviso');
+      return;
+    }
+
+    setProcessando(true);
+    let sucessos = 0;
+    let falhas = 0;
+
+    for (let i = 0; i < alvos.length; i++) {
+      const item = alvos[i];
+      setProgressoTexto(`Analisando ${i + 1}/${alvos.length}: ${item.nome}`);
+      setPdfsFila((prev) =>
+        prev.map((p) =>
+          p.id === item.id ? { ...p, status: 'processando', erroMensagem: undefined } : p
+        )
+      );
+
+      try {
+        const resultado = await extrairUmPdf(item);
+        sucessos++;
+        setPdfsFila((prev) =>
+          prev.map((p) =>
+            p.id === item.id
+              ? { ...p, status: 'concluido', extracao: resultado, erroMensagem: undefined }
+              : p
+          )
+        );
+      } catch (err) {
+        falhas++;
+        const msg = err instanceof Error ? err.message : 'Erro ao processar PDF.';
+        setPdfsFila((prev) =>
+          prev.map((p) =>
+            p.id === item.id ? { ...p, status: 'erro', erroMensagem: msg } : p
+          )
+        );
+      }
+    }
+
+    setProcessando(false);
+    setProgressoTexto('');
+
+    if (falhas === 0) {
+      onNotificar(`${sucessos} escala(s) PDF extraída(s) e consolidada(s) com sucesso!`);
+    } else if (sucessos > 0) {
+      onNotificar(
+        `${sucessos} escala(s) concluída(s) e ${falhas} com erro. Verifique os itens destacados.`,
+        'aviso'
+      );
+    } else {
+      onNotificar('Falha ao extrair os PDFs. Verifique os erros exibidos na lista.', 'erro');
+    }
+  };
+
+  const handleExportarExcel = async () => {
+    if (consolidado.linhas.length === 0) {
+      onNotificar('Nenhum policial consolidado para exportar.', 'aviso');
+      return;
+    }
+    setExportando(true);
+    try {
+      const nomeArquivo = await exportarFrequenciaXlsx({
+        mes,
+        ano,
+        resultado: consolidado,
+        extracoes: extracoesConcluidas,
+      });
+      onNotificar(`Planilha oficial "${nomeArquivo}" exportada com sucesso!`);
+    } catch (err) {
+      onNotificar(
+        err instanceof Error ? err.message : 'Erro ao gerar planilha Excel (.xlsx).',
+        'erro'
+      );
+    } finally {
+      setExportando(false);
+    }
+  };
+
+  const handleAlterarCelula = (reBase: string, dia: number, novoCodigo: CodigoFrequencia) => {
+    setEdicoesManuais((prev) => ({
+      ...prev,
+      [`${reBase}_${dia}`]: novoCodigo,
+    }));
+  };
+
+  const getCellStyleClasses = (codigo: CodigoFrequencia, isFds: boolean, isManual: boolean) => {
+    let base =
+      'w-full h-7 text-center text-[11px] font-bold rounded-none outline-none cursor-pointer appearance-none transition-colors border-0 ';
+    if (codigo === 'F') {
+      base += 'bg-[#FF9900] text-slate-950 ';
+    } else if (codigo === 'LP' || codigo === 'LTS') {
+      base += 'bg-[#FFFF00] text-slate-950 ';
+    } else if (codigo === 'FS') {
+      base += 'bg-red-500 text-white ';
+    } else if (isFds) {
+      base += 'bg-[#CCCCFF] text-slate-950 ';
+    } else if (codigo === '1' || codigo === '2' || codigo === '3' || codigo === '0') {
+      base += 'bg-[#1a213d] text-emerald-300 hover:bg-[#253059] ';
+    } else if (codigo === 'A') {
+      base += 'bg-[#121629] text-slate-400 hover:bg-[#1e2545] ';
+    } else {
+      base += 'bg-[#0e1222] text-slate-600 hover:bg-[#1c2340] ';
+    }
+
+    if (isManual) {
+      base += 'ring-1 ring-inset ring-amber-400 ';
+    }
+    return base;
+  };
+
+  const totalEdicoesManuais =
+    Object.keys(edicoesManuais).length + Object.keys(observacoesManuais).length;
+
+  return (
+    <div className="flex-1 flex flex-col gap-3 overflow-y-auto pr-1 select-text">
+      {/* Cabeçalho e Barra de Competência */}
+      <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-[#ff7043]" />
+            <h2 className="text-sm font-bold text-white tracking-tight">
+              Controle de Frequência (1/2 DA e AA) — 4º BPRv / 1ª Cia / 1º Pel
+            </h2>
+          </div>
+          <p className="text-[11px] text-[#9aa5cc] mt-0.5">
+            Gera a planilha mensal unificada (aba <span className="font-mono text-slate-200">Pag_1_2</span> +{' '}
+            <span className="font-mono text-slate-200">Auditoria_e_Divergencias</span>) a partir das Escalas Operacionais semanais em PDF.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Competência: Mês */}
+          <div className="flex items-center gap-1.5 bg-[#0f1322] border border-[#2e3559] rounded px-2.5 py-1.5">
+            <label htmlFor="freq-mes" className="text-[11px] font-semibold text-[#9aa5cc]">
+              MÊS:
+            </label>
+            <select
+              id="freq-mes"
+              value={mes}
+              onChange={(e) => setMes(Number(e.target.value))}
+              className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              {MESES_ABREV.map((abrev, idx) => (
+                <option key={abrev} value={idx + 1} className="bg-[#15192d] text-white">
+                  {abrev} — {MESES_NOMES[idx]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Competência: Ano */}
+          <div className="flex items-center gap-1.5 bg-[#0f1322] border border-[#2e3559] rounded px-2.5 py-1.5">
+            <label htmlFor="freq-ano" className="text-[11px] font-semibold text-[#9aa5cc]">
+              ANO:
+            </label>
+            <input
+              id="freq-ano"
+              type="number"
+              min={2020}
+              max={2040}
+              value={ano}
+              onChange={(e) => setAno(Number(e.target.value) || 2026)}
+              className="w-16 bg-transparent text-xs font-bold text-white outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={carregandoExemplos || processando}
+            onClick={handleCarregarExemplos}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#222744] hover:bg-[#2e3559] text-slate-200 border border-[#3a4370] transition-colors cursor-pointer disabled:opacity-50"
+            title="Carrega as 5 escalas exemplo de Novembro/2026 (044 a 048)"
+          >
+            {carregandoExemplos ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileText className="w-3.5 h-3.5 text-amber-400" />
+            )}
+            Carregar Exemplo (Nov/26)
+          </button>
+
+          <button
+            type="button"
+            disabled={processando || pdfsFila.length === 0}
+            onClick={() => handleProcessarPdfs(false)}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold bg-[#ff7043] hover:bg-[#f45b2c] text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {processando ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {processando ? 'Extraindo PDFs...' : 'Processar Escalas'}
+          </button>
+
+          <button
+            type="button"
+            disabled={exportando || consolidado.linhas.length === 0}
+            onClick={handleExportarExcel}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {exportando ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            Exportar Planilha Oficial (.xlsx)
+          </button>
+        </div>
+      </div>
+
+      {/* Progresso de Extração */}
+      {processando && (
+        <div className="bg-amber-950/40 border border-amber-500/40 rounded-lg px-3.5 py-2 flex items-center gap-2.5 text-xs text-amber-200">
+          <Loader2 className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+          <span className="font-semibold">{progressoTexto || 'Processando escalas...'}</span>
+          <span className="text-amber-300/80 text-[11px] ml-auto">
+            Extraindo Página 1 (Diurno/Noturno/Adm) e Página 2 (Afastamentos/Observações)
+          </span>
+        </div>
+      )}
+
+      {/* Uploads: PDFs Semanais + Planilha Base do Mês Anterior */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        {/* Upload Múltiplo de Escalas PDF */}
+        <div className="lg:col-span-7 bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-[#ff7043]" />
+              <h3 className="text-xs font-bold text-white uppercase tracking-wide">
+                1. Escalas Semanais em PDF ({pdfsFila.length})
+              </h3>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {pdfsFila.length > 0 && pdfsFila.some((p) => p.status === 'concluido') && (
+                <button
+                  type="button"
+                  disabled={processando}
+                  onClick={() => handleProcessarPdfs(true)}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-[#222744] hover:bg-[#2e3559] text-slate-300 cursor-pointer disabled:opacity-50"
+                  title="Reprocessar todos os PDFs para a competência selecionada"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Reprocessar
+                </button>
+              )}
+              {pdfsFila.length > 0 && (
+                <button
+                  type="button"
+                  disabled={processando}
+                  onClick={() => setPdfsFila([])}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-red-400 hover:bg-red-950/60 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Limpar
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={processando}
+                onClick={() => inputPdfRef.current?.click()}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold bg-[#222744] hover:bg-[#2e3559] text-white border border-[#3a4370] cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#ff7043]" />
+                Anexar PDFs
+              </button>
+              <input
+                ref={inputPdfRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                multiple
+                className="hidden"
+                onChange={(e) => handleAdicionarPdfs(e.target.files)}
+              />
+            </div>
+          </div>
+
+          {pdfsFila.length === 0 ? (
+            <div
+              onClick={() => inputPdfRef.current?.click()}
+              className="border border-dashed border-[#3a4370] hover:border-[#ff7043] rounded-md p-4 text-center cursor-pointer transition-colors bg-[#0f1322]/60"
+            >
+              <p className="text-xs text-slate-300 font-medium">
+                Clique para anexar as Escalas de Serviço Operacional semanais (ex.: Escala Op 044 a 048)
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Suporta múltiplos PDFs simultâneos • Filtro automático para {MESES_NOMES[mes - 1]}/{ano}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+              {pdfsFila.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 bg-[#0f1322] border border-[#252c4a] rounded px-2.5 py-1.5 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {item.status === 'concluido' && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                    {item.status === 'processando' && (
+                      <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                    )}
+                    {item.status === 'erro' && (
+                      <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                    )}
+                    {item.status === 'pendente' && (
+                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-slate-200 font-medium truncate">{item.nome}</p>
+                      {item.status === 'concluido' && item.extracao && (
+                        <p className="text-[10px] text-emerald-400/90">
+                          Escala {item.extracao.numeroEscala || '-'} •{' '}
+                          {formatarDataBr(item.extracao.periodoInicioIso)} a{' '}
+                          {formatarDataBr(item.extracao.periodoFimIso)} •{' '}
+                          {item.extracao.alocacoesPagina1.length} alocações Pág.1,{' '}
+                          {item.extracao.afastamentosPagina2.length} afastamentos Pág.2
+                        </p>
+                      )}
+                      {item.status === 'erro' && (
+                        <p className="text-[10px] text-red-400 truncate" title={item.erroMensagem}>
+                          {item.erroMensagem}
+                        </p>
+                      )}
+                      {item.status === 'pendente' && (
+                        <p className="text-[10px] text-slate-500">
+                          {item.tamanhoKb} KB • Aguardando processamento
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={processando}
+                    onClick={() => setPdfsFila((prev) => prev.filter((p) => p.id !== item.id))}
+                    className="text-slate-500 hover:text-red-400 p-1 rounded cursor-pointer disabled:opacity-40"
+                    title="Remover PDF"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Upload Planilha Base do Mês Anterior (.xls / .xlsx) */}
+        <div className="lg:col-span-5 bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+              <h3 className="text-xs font-bold text-white uppercase tracking-wide">
+                2. Planilha Base Anterior (.xls / .xlsx)
+              </h3>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {planilhaBaseInfo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlanilhaBase([]);
+                    setPlanilhaBaseInfo(null);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-red-400 hover:bg-red-950/60 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Remover
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => inputExcelRef.current?.click()}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold bg-[#222744] hover:bg-[#2e3559] text-white border border-[#3a4370] cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                {planilhaBaseInfo ? 'Trocar Base' : 'Importar Base'}
+              </button>
+              <input
+                ref={inputExcelRef}
+                type="file"
+                accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                className="hidden"
+                onChange={(e) => handleUploadPlanilhaBase(e.target.files)}
+              />
+            </div>
+          </div>
+
+          {!planilhaBaseInfo ? (
+            <div
+              onClick={() => inputExcelRef.current?.click()}
+              className="border border-dashed border-[#3a4370] hover:border-emerald-400 rounded-md p-4 text-center cursor-pointer transition-colors bg-[#0f1322]/60"
+            >
+              <p className="text-xs text-slate-300 font-medium">
+                Opcional / Recomendado: anexe a planilha unificada do mês anterior
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Importa lista-mestre (Posto/Grad, RE, Nome), adidos contínuos e compara dígitos de RE
+              </p>
+            </div>
+          ) : (
+            <div className="bg-[#0f1322] border border-emerald-500/30 rounded-md p-3 flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-xs font-bold text-white truncate">
+                  {planilhaBaseInfo.nomeArquivo}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                <span>
+                  Aba lida: <strong className="text-emerald-300">{planilhaBaseInfo.aba}</strong>
+                </span>
+                <span>
+                  Efetivo base: <strong className="text-white">{planilhaBaseInfo.total} PMs</strong>
+                </span>
+                <span>
+                  Obs. contínuas:{' '}
+                  <strong className="text-amber-300">
+                    {planilhaBase.filter((r) => r.observacaoContinua).length}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bloco de Alertas e Divergências (Auditoria Interativa) */}
+      {(totalAlertas > 0 || extracoesConcluidas.length > 0) && (
+        <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400" />
+              <h3 className="text-xs font-bold text-white uppercase tracking-wide">
+                Alertas e Divergências Pré-Exportação ({totalAlertas})
+              </h3>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setAbaAuditoria('divergencias')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  abaAuditoria === 'divergencias'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-[#222744] text-slate-300 hover:bg-[#2e3559]'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                Dígitos RE ({consolidado.divergenciasRE.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbaAuditoria('novos')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  abaAuditoria === 'novos'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-[#222744] text-slate-300 hover:bg-[#2e3559]'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Policiais Novos ({consolidado.policiaisNovos.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbaAuditoria('regras')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  abaAuditoria === 'regras'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-[#222744] text-slate-300 hover:bg-[#2e3559]'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                Trocas / Missões Pág. 2 ({consolidado.regrasObservacoes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbaAuditoria('conflitos')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  abaAuditoria === 'conflitos'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-[#222744] text-slate-300 hover:bg-[#2e3559]'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Conflitos Pág. 1 × Pág. 2 ({consolidado.conflitos.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-[#0f1322] border border-[#252c4a] rounded-md p-2.5 max-h-48 overflow-y-auto">
+            {abaAuditoria === 'divergencias' && (
+              <>
+                {consolidado.divergenciasRE.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Nenhuma divergência de dígito de RE detectada entre a planilha base e os PDFs.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {consolidado.divergenciasRE.map((div) => (
+                      <div
+                        key={div.reBase}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#15192d] border border-amber-500/30 rounded px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-white">
+                            {div.postoGrad} {div.nome}
+                          </span>
+                          <span className="text-slate-400 ml-2 text-[11px]">
+                            Base: <strong className="text-amber-300">{div.rePlanilhaBase}</strong> vs PDF:{' '}
+                            <strong className="text-sky-300">{div.rePdf}</strong>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDecisoesRE((prev) => ({ ...prev, [div.reBase]: 'base' }))
+                            }
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer border ${
+                              div.escolhido === 'base'
+                                ? 'bg-amber-600 border-amber-400 text-white'
+                                : 'bg-[#0f1322] border-[#2e3559] text-slate-300 hover:bg-[#222744]'
+                            }`}
+                          >
+                            Manter Base ({div.rePlanilhaBase})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDecisoesRE((prev) => ({ ...prev, [div.reBase]: 'pdf' }))
+                            }
+                            className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer border ${
+                              div.escolhido === 'pdf'
+                                ? 'bg-sky-600 border-sky-400 text-white'
+                                : 'bg-[#0f1322] border-[#2e3559] text-slate-300 hover:bg-[#222744]'
+                            }`}
+                          >
+                            Usar PDF ({div.rePdf})
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {abaAuditoria === 'novos' && (
+              <>
+                {consolidado.policiaisNovos.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    {planilhaBase.length === 0
+                      ? 'Importe uma planilha base do mês anterior para identificar policiais novos nas escalas.'
+                      : 'Nenhum policial novo fora da planilha base foi detectado nos PDFs.'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {consolidado.policiaisNovos.map((novo) => (
+                      <label
+                        key={novo.reBase}
+                        className="flex items-start gap-2.5 bg-[#15192d] border border-sky-500/30 rounded px-3 py-2 text-xs cursor-pointer hover:bg-[#1b213d]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={novo.confirmado}
+                          onChange={(e) =>
+                            setNovosConfirmados((prev) => ({
+                              ...prev,
+                              [novo.reBase]: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 accent-sky-500 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-bold text-white">
+                            {novo.postoGrad} {novo.re} {novo.nome}
+                          </p>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            Detectado em: {novo.origemArquivos.join(', ')}
+                          </p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {abaAuditoria === 'regras' && (
+              <>
+                {consolidado.regrasObservacoes.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Nenhuma troca, inversão ou missão extra nas Observações da Página 2 afeta{' '}
+                    {MESES_NOMES[mes - 1]}/{ano}.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {consolidado.regrasObservacoes.map((reg) => (
+                      <label
+                        key={reg.id}
+                        className="flex items-start gap-2.5 bg-[#15192d] border border-[#2e3559] rounded px-3 py-2 text-xs cursor-pointer hover:bg-[#1b213d]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={reg.ativo}
+                          onChange={(e) =>
+                            setRegrasAtivas((prev) => ({
+                              ...prev,
+                              [reg.id]: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 accent-indigo-500 cursor-pointer"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                reg.tipo === 'MISSAO'
+                                  ? 'bg-emerald-900/70 text-emerald-300'
+                                  : 'bg-indigo-900/70 text-indigo-200'
+                              }`}
+                            >
+                              {reg.tipo} • Obs. {reg.numeroObs || '-'}
+                            </span>
+                            <span className="text-[11px] font-semibold text-amber-300">
+                              Datas em {MESES_ABREV[mes - 1]}:{' '}
+                              {reg.datasRelevantesIso.map(formatarDataBr).join(', ')}
+                            </span>
+                            <span className="text-[10px] text-slate-500 ml-auto">
+                              {reg.arquivoOrigem}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 mt-1 leading-snug">
+                            {reg.textoOriginal}
+                          </p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {abaAuditoria === 'conflitos' && (
+              <>
+                {consolidado.conflitos.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Nenhum conflito detectado entre a escala prevista na Página 1 e os afastamentos/folgas da Página 2.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {consolidado.conflitos.map((conf) => (
+                      <div
+                        key={conf.id}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#15192d] border border-rose-500/30 rounded px-3 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-rose-300 mr-2">
+                            {formatarDataBr(conf.dataIso)}
+                          </span>
+                          <span className="font-bold text-white">{conf.policialLabel}</span>
+                          <p className="text-[11px] text-slate-300 mt-0.5">
+                            Pág. 1: <span className="text-slate-400">{conf.escalaPrevista}</span>{' '}
+                            → Pág. 2 prevaleceu:{' '}
+                            <span className="text-amber-300 font-semibold">
+                              {conf.afastamentoPag2}
+                            </span>
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/40 text-rose-200 font-bold text-[11px]">
+                          Código: {conf.codigoAplicado || '(em branco)'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Painel de Conferência Pré-Exportação (Grade Editável) */}
+      <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5 flex-1 min-h-[380px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-xs font-bold text-white uppercase tracking-wide">
+              Prévia Editável — {MESES_ABREV[mes - 1]}/{ano} ({consolidado.linhas.length} policiais)
+            </h3>
+            <div className="flex items-center gap-2 text-[11px] text-slate-300">
+              <span className="bg-[#0f1322] border border-[#2e3559] rounded px-2 py-0.5">
+                Soma 1/2 DA: <strong className="text-amber-300">{resumoTotais.somaMeiaDA}</strong>
+              </span>
+              <span className="bg-[#0f1322] border border-[#2e3559] rounded px-2 py-0.5">
+                Soma AA: <strong className="text-emerald-300">{resumoTotais.somaAA}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Legenda de Cores Oficiais */}
+            <div className="hidden xl:flex items-center gap-2 text-[10px] text-slate-300 mr-1">
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#CCCCFF] inline-block" /> Sáb/Dom
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF9900] inline-block" /> Férias (F)
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] inline-block" /> LP / LTS
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#99CCFF] inline-block" /> Oficial
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF8080] inline-block" /> Adido CPRv
+              </span>
+            </div>
+
+            {totalEdicoesManuais > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEdicoesManuais({});
+                  setObservacoesManuais({});
+                  onNotificar('Edições manuais da grade revertidas.', 'aviso');
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-950/60 hover:bg-amber-900/60 text-amber-200 border border-amber-500/40 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Desfazer edições ({totalEdicoesManuais})
+              </button>
+            )}
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={buscaEfetivo}
+                onChange={(e) => setBuscaEfetivo(e.target.value)}
+                placeholder="Filtrar nome, RE ou posto..."
+                className="bg-[#0f1322] border border-[#2e3559] rounded pl-8 pr-2.5 py-1 text-xs text-white placeholder:text-slate-500 outline-none focus:border-[#ff7043] w-52"
+              />
+            </div>
+          </div>
+        </div>
+
+        {consolidado.linhas.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4 bg-[#0f1322]/60 border border-dashed border-[#2e3559] rounded-md">
+            <FileSpreadsheet className="w-10 h-10 text-slate-600 mb-2" />
+            <p className="text-sm font-semibold text-slate-300">
+              Nenhuma frequência consolidada ainda
+            </p>
+            <p className="text-xs text-slate-500 max-w-lg mt-1">
+              Anexe as Escalas Operacionais semanais em PDF (ou clique em{' '}
+              <strong className="text-slate-300">Carregar Exemplo (Nov/26)</strong>) e clique em{' '}
+              <strong className="text-[#ff7043]">Processar Escalas</strong> para preencher a grade editável e auditar divergências antes de exportar o Excel.
+            </p>
+          </div>
+        ) : (
+          <div className="flex-1 overflow-auto border border-[#2e3559] rounded-md bg-[#0f1322]">
+            <table className="w-full border-collapse text-[11px]">
+              <thead className="sticky top-0 z-20 bg-[#222744] text-slate-200">
+                <tr>
+                  <th className="sticky left-0 z-30 bg-[#222744] border border-[#2e3559] px-2 py-1.5 text-center font-bold min-w-[84px]">
+                    POSTO/GRAD
+                  </th>
+                  <th className="sticky left-[84px] z-30 bg-[#222744] border border-[#2e3559] px-2 py-1.5 text-center font-bold min-w-[78px]">
+                    RE
+                  </th>
+                  <th className="sticky left-[162px] z-30 bg-[#222744] border border-[#2e3559] px-2 py-1.5 text-left font-bold min-w-[130px]">
+                    NOME
+                  </th>
+                  {Array.from({ length: 31 }, (_, i) => i + 1).map((dia) => {
+                    const ativo = dia <= totalDiasMes;
+                    const fds = ativo && isFimDeSemana(ano, mes, dia);
+                    return (
+                      <th
+                        key={dia}
+                        className={`border border-[#2e3559] px-0.5 py-1 text-center font-bold min-w-[30px] ${
+                          !ativo
+                            ? 'bg-[#121629] text-slate-600'
+                            : fds
+                            ? 'bg-[#CCCCFF] text-slate-950'
+                            : 'bg-[#222744] text-slate-200'
+                        }`}
+                      >
+                        {String(dia).padStart(2, '0')}
+                      </th>
+                    );
+                  })}
+                  <th className="border border-[#2e3559] px-2 py-1.5 text-center font-bold bg-[#1d2547] text-amber-300 min-w-[52px]">
+                    1/2 DA
+                  </th>
+                  <th className="border border-[#2e3559] px-2 py-1.5 text-center font-bold bg-[#1d2547] text-emerald-300 min-w-[44px]">
+                    AA
+                  </th>
+                  <th className="border border-[#2e3559] px-2 py-1.5 text-left font-bold min-w-[210px]">
+                    OBSERVAÇÃO
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {linhasFiltradas.map((linha) => {
+                  const idBgClass = linha.isOficial
+                    ? 'bg-[#99CCFF] text-slate-950 font-bold'
+                    : linha.isAdidoCprv
+                    ? 'bg-[#FF8080] text-slate-950 font-bold'
+                    : 'bg-[#15192d] text-slate-200';
+
+                  return (
+                    <tr key={linha.reBase} className="hover:brightness-110">
+                      <td
+                        className={`sticky left-0 z-10 border border-[#2e3559] px-1.5 py-0.5 text-center whitespace-nowrap ${idBgClass}`}
+                      >
+                        {linha.postoGrad}
+                      </td>
+                      <td
+                        className={`sticky left-[84px] z-10 border border-[#2e3559] px-1.5 py-0.5 text-center font-bold whitespace-nowrap ${idBgClass}`}
+                      >
+                        {linha.re}
+                      </td>
+                      <td
+                        className={`sticky left-[162px] z-10 border border-[#2e3559] px-2 py-0.5 text-left whitespace-nowrap ${idBgClass}`}
+                      >
+                        <div className="flex items-center gap-1">
+                          <span>{linha.nome}</span>
+                          {linha.isNovoNoMes && (
+                            <span
+                              className="px-1 rounded bg-sky-600 text-white text-[9px] font-bold"
+                              title="Policial novo não constante na planilha base"
+                            >
+                              NOVO
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {Array.from({ length: 31 }, (_, i) => i + 1).map((dia) => {
+                        const ativo = dia <= totalDiasMes;
+                        if (!ativo) {
+                          return (
+                            <td
+                              key={dia}
+                              className="border border-[#2e3559] bg-[#0c0f1d] text-center text-slate-700"
+                            />
+                          );
+                        }
+                        const fds = isFimDeSemana(ano, mes, dia);
+                        const codigo = linha.dias[dia] ?? '';
+                        const manualKey = `${linha.reBase}_${dia}`;
+                        const isManual = edicoesManuais[manualKey] !== undefined;
+
+                        return (
+                          <td key={dia} className="border border-[#2e3559] p-0">
+                            <select
+                              aria-label={`${linha.nome} dia ${dia}`}
+                              value={codigo}
+                              onChange={(e) =>
+                                handleAlterarCelula(
+                                  linha.reBase,
+                                  dia,
+                                  e.target.value as CodigoFrequencia
+                                )
+                              }
+                              className={getCellStyleClasses(codigo, fds, isManual)}
+                            >
+                              {CODIGOS_DISPONIVEIS.map((opt) => (
+                                <option
+                                  key={opt || 'vazio'}
+                                  value={opt}
+                                  className="bg-[#15192d] text-white"
+                                >
+                                  {opt === '' ? '—' : opt}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        );
+                      })}
+
+                      <td className="border border-[#2e3559] px-1.5 py-0.5 text-center font-bold text-amber-300 bg-[#182040]">
+                        {linha.meiaDA}
+                      </td>
+                      <td className="border border-[#2e3559] px-1.5 py-0.5 text-center font-bold text-emerald-300 bg-[#182040]">
+                        {linha.aa}
+                      </td>
+                      <td className="border border-[#2e3559] p-0 bg-[#121629]">
+                        <input
+                          type="text"
+                          value={linha.observacao}
+                          onChange={(e) =>
+                            setObservacoesManuais((prev) => ({
+                              ...prev,
+                              [linha.reBase]: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          placeholder="—"
+                          className="w-full h-7 px-2 bg-transparent text-[11px] font-bold text-slate-200 uppercase outline-none focus:bg-[#1e2647]"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

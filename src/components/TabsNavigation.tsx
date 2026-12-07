@@ -1,7 +1,7 @@
 import React from 'react';
-import { CalendarRange, Users, FileSpreadsheet, AlertTriangle, Archive, Trash2 } from 'lucide-react';
+import { CalendarRange, Users, FileSpreadsheet, AlertTriangle, Archive, Trash2, ClipboardCheck } from 'lucide-react';
 
-export type TabType = 'geral' | 'equipes' | 'alteracoes' | 'justificativas' | 'arquivadas';
+export type TabType = 'geral' | 'equipes' | 'alteracoes' | 'justificativas' | 'arquivadas' | 'frequencia';
 
 interface TabsNavigationProps {
   activeTab: TabType;
@@ -20,6 +20,7 @@ export const TabsNavigation: React.FC<TabsNavigationProps> = ({
     { id: 'alteracoes', label: 'Afastamentos / Férias / EAP', icon: FileSpreadsheet },
     { id: 'justificativas', label: 'Justificativas de Alterações', icon: AlertTriangle },
     { id: 'arquivadas', label: 'Escalas Arquivadas', icon: Archive },
+    { id: 'frequencia', label: 'Controle de Frequência (1/2 DA e AA)', icon: ClipboardCheck },
   ] as const;
 
   return (

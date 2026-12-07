@@ -26,6 +26,7 @@ import { ConfigurarEquipes } from './components/ConfigurarEquipes';
 import { AfastamentosTab } from './components/AfastamentosTab';
 import { JustificativasTab } from './components/JustificativasTab';
 import { EscalasArquivadasTab } from './components/EscalasArquivadasTab';
+import { ControleFrequenciaTab } from './components/ControleFrequenciaTab';
 import { DocumentoEscalaImpressao } from './components/DocumentoEscalaImpressao';
 
 import { ModalEditarPM } from './components/ModalEditarPM';
@@ -1141,17 +1142,19 @@ export default function App() {
           />
 
           <div className="flex-1 flex gap-3 overflow-hidden min-h-0">
-            <SidebarEfetivo
-              efetivoPM={efetivoPM}
-              onCadastrarPM={handleCadastrarPM}
-              onEditarPM={(pm) => {
-                setPmEditando(pm);
-                setIsModalPMOpen(true);
-              }}
-              onRemoverPM={handleRemoverPM}
-              onRecarregarEfetivo={handleRecarregarEfetivo}
-              onNotificar={notificar}
-            />
+            {activeTab !== 'frequencia' && (
+              <SidebarEfetivo
+                efetivoPM={efetivoPM}
+                onCadastrarPM={handleCadastrarPM}
+                onEditarPM={(pm) => {
+                  setPmEditando(pm);
+                  setIsModalPMOpen(true);
+                }}
+                onRemoverPM={handleRemoverPM}
+                onRecarregarEfetivo={handleRecarregarEfetivo}
+                onNotificar={notificar}
+              />
+            )}
 
             <div className="flex-1 bg-[#1b203a] border border-[#2e3559] rounded-lg p-3.5 flex flex-col overflow-hidden shadow-sm">
               {activeTab === 'geral' && (
@@ -1238,6 +1241,10 @@ export default function App() {
                   onVisualizarEscala={(esc) => setEscalaVisualizando(esc)}
                   onRemoverEscala={handleRemoverEscalaArquivada}
                 />
+              )}
+
+              {activeTab === 'frequencia' && (
+                <ControleFrequenciaTab onNotificar={notificar} />
               )}
             </div>
           </div>

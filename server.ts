@@ -1,0 +1,365 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT) || 3000;
+
+app.use(express.json({ limit: '50mb' }));
+
+const MESES_NOMES = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+];
+
+const getGeminiClient = () => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY não configurada no servidor.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+};
+
+const extracaoPdfSchema = {
+  type: Type.OBJECT,
+  properties: {
+    numeroEscala: {
+      type: Type.STRING,
+      description: 'Número da escala operacional, ex: 044/411/26',
+    },
+    periodoInicioIso: {
+      type: Type.STRING,
+      description: 'Primeira data do cabeçalho da Página 1 em YYYY-MM-DD',
+    },
+    periodoFimIso: {
+      type: Type.STRING,
+      description: 'Última data do cabeçalho da Página 1 em YYYY-MM-DD',
+    },
+    datasSemanaIso: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Lista ordenada das 7 datas das colunas da Página 1 no formato YYYY-MM-DD',
+    },
+    alocacoesPagina1: {
+      type: Type.ARRAY,
+      description:
+        'Todas as escalações de policiais na Página 1 (Administração, Turno Diurno e Turno Noturno), uma entrada por policial/dia/posto',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          postoGrad: { type: Type.STRING, description: 'Ex: 1º Ten PM, 1º Sgt PM, 2º Sgt PM, 3º Sgt PM, Cb PM, Sd PM' },
+          re: { type: Type.STRING, description: 'RE completo com dígito, exatamente como escrito no PDF (ex: 146877-4, 242219-A)' },
+          nome: { type: Type.STRING, description: 'Nome de guerra sem (Enc), (M), (Aux) ou asteriscos' },
+          dataIso: { type: Type.STRING, description: 'Data da coluna em YYYY-MM-DD' },
+          turno: { type: Type.STRING, description: 'ADMINISTRACAO, DIURNO ou NOTURNO' },
+          postoServico: { type: Type.STRING, description: 'Nome do posto/função (ex: ADMINISTRAÇÃO, CGP I, SUBSETOR I II e III, SUBSETOR IV, CCO AutoBan, 41.0, Apoio 41.0, 330/1, 360/1, Equipe de Intermediária)' },
+          horario: { type: Type.STRING, description: 'Horário do posto (ex: 08h00 às 18h00, 04h45min às 17h, 05h45min às 18h, 07h45min às 20h, 16h45min às 05h, 17h45min às 06h)' },
+          codigoCalculado: {
+            type: Type.INTEGER,
+            description: '0 (<8h), 1 (>=8h e <12h), 2 (>=12h e <18h), 3 (>=18h e <24h)',
+          },
+        },
+        required: ['postoGrad', 're', 'nome', 'dataIso', 'turno', 'postoServico', 'horario', 'codigoCalculado'],
+      },
+    },
+    afastamentosPagina2: {
+      type: Type.ARRAY,
+      description:
+        'Todos os registros das tabelas da Página 2: Férias/Licença Prêmio/Sobrestamento, Afastamentos Médicos (LTS/Convalescença), Cursos e Estágios (CEP, EAP, Habilitação Fuzil, SAT) e Outros Afastamentos (Folga Mensal, Folga Eleição, Luto, À disposição do CPRv)',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          postoGrad: { type: Type.STRING },
+          re: { type: Type.STRING },
+          nome: { type: Type.STRING },
+          categoria: {
+            type: Type.STRING,
+            description:
+              'Uma de: FERIAS, SOBRESTAMENTO, LP, LTS, CONVALESCENCA, CURSO_CURTO, CURSO_LONGO, FOLGA, LUTO, DISPOSICAO, FS, OUTRO',
+          },
+          tipoDescricao: { type: Type.STRING, description: 'Texto original da coluna Tipo' },
+          dataInicioIso: { type: Type.STRING, description: 'Data de início em YYYY-MM-DD (corrigir erros de digitação óbvios como 18/011/26 -> 2026-11-18)' },
+          dataTerminoIso: { type: Type.STRING, description: 'Data de término em YYYY-MM-DD (se *** ou vazio, usar dataInicioIso)' },
+        },
+        required: ['postoGrad', 're', 'nome', 'categoria', 'tipoDescricao', 'dataInicioIso', 'dataTerminoIso'],
+      },
+    },
+    trocasEInversoes: {
+      type: Type.ARRAY,
+      description: 'Observações numeradas da Página 2 que descrevem trocas ou inversões de serviço entre dois policiais',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          numeroObs: { type: Type.STRING },
+          textoOriginal: { type: Type.STRING },
+          tipo: { type: Type.STRING, description: 'TROCA ou INVERSAO' },
+          pmA: {
+            type: Type.OBJECT,
+            properties: {
+              postoGrad: { type: Type.STRING },
+              re: { type: Type.STRING },
+              nome: { type: Type.STRING },
+            },
+            required: ['postoGrad', 're', 'nome'],
+          },
+          pmB: {
+            type: Type.OBJECT,
+            properties: {
+              postoGrad: { type: Type.STRING },
+              re: { type: Type.STRING },
+              nome: { type: Type.STRING },
+            },
+            required: ['postoGrad', 're', 'nome'],
+          },
+          datasTrocaIso: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Datas principais da troca/inversão em YYYY-MM-DD',
+          },
+          dataCompensacaoIso: {
+            type: Type.STRING,
+            description: 'Data da compensação em YYYY-MM-DD, se houver (vazio caso não haja)',
+          },
+        },
+        required: ['numeroObs', 'textoOriginal', 'tipo', 'pmA', 'pmB', 'datasTrocaIso'],
+      },
+    },
+    missoesExtras: {
+      type: Type.ARRAY,
+      description:
+        'Observações numeradas da Página 2 sobre missões extras ou escalas especiais (ex: motorista de Oficial, escolta ENEM, Campeonato Desportivo, turno especial CCO AutoBan 11h às 23h)',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          numeroObs: { type: Type.STRING },
+          textoOriginal: { type: Type.STRING },
+          policiais: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                postoGrad: { type: Type.STRING },
+                re: { type: Type.STRING },
+                nome: { type: Type.STRING },
+              },
+              required: ['postoGrad', 're', 'nome'],
+            },
+          },
+          dataInicioIso: { type: Type.STRING },
+          dataTerminoIso: { type: Type.STRING },
+          codigoSugerido: {
+            type: Type.INTEGER,
+            description: '1 para 8h-12h (ex: motorista 08h-18h, campeonato desportivo); 2 para 12h-18h (ex: escolta ENEM 05h45-18h, CCO AutoBan 11h-23h)',
+          },
+          observacao: { type: Type.STRING },
+        },
+        required: ['numeroObs', 'textoOriginal', 'policiais', 'dataInicioIso', 'dataTerminoIso', 'codigoSugerido', 'observacao'],
+      },
+    },
+    adidosExternos: {
+      type: Type.ARRAY,
+      description:
+        'Policiais listados exclusivamente nas observações permanentes (itens 06 a 20) como adidos/à disposição do EM/P2, EM/P4, EM/SetCor ou CPRv',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          postoGrad: { type: Type.STRING },
+          re: { type: Type.STRING },
+          nome: { type: Type.STRING },
+        },
+        required: ['postoGrad', 're', 'nome'],
+      },
+    },
+  },
+  required: [
+    'numeroEscala',
+    'periodoInicioIso',
+    'periodoFimIso',
+    'datasSemanaIso',
+    'alocacoesPagina1',
+    'afastamentosPagina2',
+    'trocasEInversoes',
+    'missoesExtras',
+    'adidosExternos',
+  ],
+};
+
+async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: unknown) {
+      lastError = err;
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : 0;
+      const retryable = status === 429 || status === 503 || status === 500 || status === 0;
+      if (!retryable || attempt === maxRetries - 1) {
+        throw err;
+      }
+      const delayMs = 1200 * Math.pow(2, attempt);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
+app.post('/api/frequencia/extrair-pdf', async (req, res) => {
+  try {
+    const { fileName, pdfBase64, mes, ano } = req.body as {
+      fileName?: string;
+      pdfBase64?: string;
+      mes?: number;
+      ano?: number;
+    };
+
+    if (!pdfBase64 || typeof pdfBase64 !== 'string') {
+      res.status(400).json({ error: 'Arquivo PDF em base64 não fornecido.' });
+      return;
+    }
+
+    const mesNum = Number(mes);
+    const anoNum = Number(ano);
+    if (!Number.isInteger(mesNum) || mesNum < 1 || mesNum > 12 || !Number.isInteger(anoNum)) {
+      res.status(400).json({ error: 'Mês ou ano de competência inválido.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const mesNome = MESES_NOMES[mesNum - 1];
+
+    const systemInstruction = `Você é um auditor especialista em escalas operacionais da Polícia Militar Rodoviária do Estado de São Paulo (4º BPRv / 1ª Cia / 1º Pelotão).
+Sua tarefa é extrair com 100% de precisão visual e textual TODOS os dados da Página 1 (Grade da Escala) e Página 2 (Afastamentos e Observações) do PDF de Escala de Serviço Operacional.
+
+REGRAS ESTRITAS DE EXTRAÇÃO:
+1. DATAS DA PÁGINA 1:
+   - Leia exatamente as 7 datas das colunas do cabeçalho (ex: 1-nov-26 -> 2026-11-01, 29-nov-26 -> 2026-11-29, 05-dez-26 -> 2026-12-05).
+   - Para alocacoesPagina1, extraia TODAS as alocações das colunas cujas datas pertencem ao mês de competência (${mesNome}/${anoNum}, mês ${String(mesNum).padStart(2, '0')}/${anoNum}). IGNORE colunas de outros meses em alocacoesPagina1.
+   - Ignore entradas "x-x-x", "CGP II", "CGP TOR" e "ACUMULA" (não são policiais).
+   - Preserve exatamente o RE com dígito conforme impresso no PDF (ex: "146877-4", "242219-A", "155419-A"). Remova "(Enc)", "(M)", "(Aux)", "(Enc/M)" e asteriscos "*" do campo nome.
+   - Atenção redobrada às células com 2 ou 3 policiais empilhados na mesma caixa (ex: 330/1 ou 41.0 ou CGP I com Encarregado, Motorista e Auxiliar): extraia TODOS os policiais visíveis em cada célula!
+
+2. CÓDIGOS DE DURAÇÃO NA PÁGINA 1 (codigoCalculado):
+   - 0: duração < 8h
+   - 1: duração >= 8h e < 12h -> ADMINISTRAÇÃO (08h00 às 18h00 = 10h)
+   - 2: duração >= 12h e < 18h -> TODOS os postos operacionais DIURNO e NOTURNO:
+     * Subsetores I, II e III Diurno (04h45min às 17h00 = 12h15) -> 2
+     * Subsetor IV Diurno e 41.0 Diurno (05h45min às 18h00 = 12h15) -> 2
+     * CGP I, Apoio 41.0, 330/1, 360/1, CCO AutoBan e Equipe de Intermediária Diurno (07h45min às 20h00 = 12h15; domingos 06h45min às 19h00 = 12h15) -> 2
+     * Subsetor IV Noturno e 41.0 Noturno (16h45min às 05h00 = 12h15) -> 2
+     * CGP I, Subsetores I/II/III, 330/1, 360/1 e CCO AutoBan Noturno (17h45min às 06h00 = 12h15) -> 2
+   - 3: dobra contínua >= 18h e < 24h.
+
+3. TABELAS DE AFASTAMENTOS DA PÁGINA 2 (afastamentosPagina2):
+   - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 02/11/2026 a 31/12/2026):
+     * Férias -> categoria "FERIAS"
+     * Sobrestamento -> categoria "SOBRESTAMENTO" (NUNCA classifique Sobrestamento como FERIAS!)
+     * Licença Prêmio -> categoria "LP"
+     * LTS -> categoria "LTS"
+     * Convalescença médica -> categoria "CONVALESCENCA"
+     * Cursos curtos diurnos (EAP CB/SD, EAP SGT, Habilitação Fuzil, SAT) -> categoria "CURSO_CURTO"
+     * Cursos longos externos (CEP- Policiamento Rodoviário) -> categoria "CURSO_LONGO"
+     * Folga mensal, Folga Eleição / Eleições -> categoria "FOLGA"
+     * Luto -> categoria "LUTO"
+     * A disposição do CPRv / outra OPM -> categoria "DISPOSICAO"
+     * Falta ao Serviço -> categoria "FS"
+   - Corrija erros de digitação óbvios em datas (ex: "18/011/26" -> "2026-11-18").
+
+4. OBSERVAÇÕES NUMERADAS DA PÁGINA 2:
+   - trocasEInversoes: extraia todas as observações de troca ou inversão de serviço (ex: "Em 08NOV26 o Sd PM ... troca serviço com ..., a compensação se dará em 30NOV26", "Nos dias ... inverte serviço com ...").
+   - missoesExtras: extraia missões especiais citadas nas observações (ex: motorista de Oficial 08h-18h -> codigoSugerido 1; Campeonato Desportivo -> codigoSugerido 1; Escolta ENEM 05h45 às 18h -> codigoSugerido 2; CCO AutoBan 11h às 23h -> codigoSugerido 2).
+   - adidosExternos: extraia todos os policiais listados nos itens fixos (06 a 20) como adidos/à disposição de EM/P2, EM/P4, EM/SetCor ou CPRv.`;
+
+    const response = await callWithRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'application/pdf',
+                data: pdfBase64,
+              },
+            },
+            {
+              text: `Extraia todos os dados operacionais do arquivo "${fileName || 'escala.pdf'}" para fechamento da frequência de ${mesNome}/${anoNum} (mês ${String(mesNum).padStart(2, '0')}/${anoNum}). Leia cuidadosamente tanto a Página 1 (todos os postos de Administração, Diurno e Noturno) quanto a Página 2 (todos os quadros de Afastamentos, Cursos, Folgas e Observações numeradas). Retorne estritamente no schema JSON especificado.`,
+            },
+          ],
+        },
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: extracaoPdfSchema,
+        },
+      })
+    );
+
+    const rawText = (response.text ?? '').trim();
+    if (!rawText) {
+      res.status(502).json({ error: 'O modelo não retornou dados estruturados para este PDF.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    res.json({
+      arquivoNome: fileName || 'escala.pdf',
+      ...parsed,
+    });
+  } catch (err: unknown) {
+    console.error('[API /api/frequencia/extrair-pdf] Erro:', err);
+    const message =
+      err instanceof Error ? err.message : 'Erro inesperado ao processar o PDF com Gemini.';
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err
+        ? Number((err as { status?: number }).status) || 500
+        : 500;
+    res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+  }
+});
+
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Servidor Escala Operacional 4º BPRv rodando em http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

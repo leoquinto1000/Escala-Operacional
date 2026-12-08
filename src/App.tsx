@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Policial,
   PostoServico,
@@ -361,6 +361,18 @@ export default function App() {
     const mudouIdentificacao = nomeAntigoCompleto !== nomeNovoCompleto;
 
     if (mudouRE || mudouIdentificacao) {
+      const atualizarListaAfastamentos = (lista: Afastamento[]) => {
+        let alterou = false;
+        const atualizada = lista.map((item) => {
+          if (item.pm === nomeAntigoCompleto || (reAntigo && item.pm.includes(reAntigo))) {
+            alterou = true;
+            return { ...item, pm: nomeNovoCompleto };
+          }
+          return item;
+        });
+        return { atualizada, alterou };
+      };
+
       // Update active pelotão escalaData
       const novaEscala = { ...escalaData };
       if (mudouRE) {
@@ -397,13 +409,24 @@ export default function App() {
         return alt;
       });
 
+      // Update active pelotão afastamentos (Férias, Cursos e Folgas)
+      const feriasRes = atualizarListaAfastamentos(feriasDados);
+      const cursosRes = atualizarListaAfastamentos(cursosDados);
+      const folgasRes = atualizarListaAfastamentos(folgasDados);
+
       setEscalaData(novaEscala);
       setEquipesCadastradas(novasEquipes);
       setAlteracoesJustificadas(novasJustificativas);
+      setFeriasDados(feriasRes.atualizada);
+      setCursosDados(cursosRes.atualizada);
+      setFolgasDados(folgasRes.atualizada);
       salvarPelotaoStorage(pelotaoAtivoId, {
         escalaData: novaEscala,
         equipesCadastradas: novasEquipes,
         alteracoesJustificadas: novasJustificativas,
+        feriasDados: feriasRes.atualizada,
+        cursosDados: cursosRes.atualizada,
+        folgasDados: folgasRes.atualizada,
       });
 
       // Cascade RE and name updates to other pelotões stored in localStorage
@@ -445,6 +468,14 @@ export default function App() {
         if (alterouJust) {
           localStorage.setItem(`bprv_${pel.id}_alteracoes_v6`, JSON.stringify(justAtualizadas));
         }
+
+        (['ferias', 'cursos', 'folgas'] as const).forEach((cat) => {
+          const listaOutra = safeParseStorage<Afastamento[]>(`bprv_${pel.id}_${cat}`, []);
+          const resOutra = atualizarListaAfastamentos(listaOutra);
+          if (resOutra.alterou) {
+            localStorage.setItem(`bprv_${pel.id}_${cat}`, JSON.stringify(resOutra.atualizada));
+          }
+        });
       });
     }
 
@@ -1085,6 +1116,7 @@ export default function App() {
           postosNoturno: JSON.parse(JSON.stringify(postosNoturno)),
           slotsOcultados: JSON.parse(JSON.stringify(slotsOcultadosPorPosto[pelotaoAtivoId] || [])),
           manualCorOverrides: JSON.parse(JSON.stringify(manualCorOverrides)),
+          efetivoSnapshot: JSON.parse(JSON.stringify(efetivoPM)),
         };
 
         const novasArquivadas = [novaEscalaPublicada, ...escalasArquivadas];
@@ -1119,6 +1151,32 @@ export default function App() {
   const pelotaoAtivoNome =
     pelotoes.find((p) => p.id === pelotaoAtivoId)?.nome || 'Pelotão';
 
+  const pelotoesDisponiveisEfetivo = useMemo(() => {
+    const base = ['1º Pelotão', '2º Pelotão', '3º Pelotão', 'TOR'];
+    const vistos = new Set(base.map((n) => n.toLowerCase()));
+    const extras: string[] = [];
+
+    const adicionarSeNovo = (nomeRaw?: string) => {
+      const nome = (nomeRaw || '').trim();
+      if (!nome) return;
+      const lower = nome.toLowerCase();
+      if (lower === 'outros' || vistos.has(lower)) return;
+      vistos.add(lower);
+      extras.push(nome);
+    };
+
+    pelotoes.forEach((pel) => {
+      if (pel.id === 'pel1_2' || pel.id === 'pel3') return;
+      adicionarSeNovo(pel.nome);
+    });
+
+    efetivoPM.forEach((pm) => {
+      adicionarSeNovo(pm.pelotao);
+    });
+
+    return [...base, ...extras, 'Outros'];
+  }, [pelotoes, efetivoPM]);
+
   return (
     <div className="min-h-screen bg-[#0f1322] text-[#e1e6f0] flex flex-col font-sans select-none antialiased">
       {/* Interface Interativa Principal (oculta na impressão para gerar documento oficial limpo) */}
@@ -1145,6 +1203,7 @@ export default function App() {
             {activeTab !== 'frequencia' && (
               <SidebarEfetivo
                 efetivoPM={efetivoPM}
+                pelotoesDisponiveis={pelotoesDisponiveisEfetivo}
                 onCadastrarPM={handleCadastrarPM}
                 onEditarPM={(pm) => {
                   setPmEditando(pm);
@@ -1278,6 +1337,7 @@ export default function App() {
         isOpen={isModalPMOpen}
         pm={pmEditando}
         efetivoPM={efetivoPM}
+        pelotoesDisponiveis={pelotoesDisponiveisEfetivo}
         onClose={() => setIsModalPMOpen(false)}
         onSave={handleEditarPMSave}
       />

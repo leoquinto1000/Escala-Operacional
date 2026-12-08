@@ -39,10 +39,37 @@ const aplicarBordaIntervalo = (
   }
 };
 
+export interface AssinaturaItem {
+  nome: string;
+  cargo: string;
+}
+
+export interface AssinaturasFrequencia {
+  elaborador: AssinaturaItem;
+  conferencia: AssinaturaItem;
+  comandante: AssinaturaItem;
+}
+
+export const ASSINATURAS_PADRAO: AssinaturasFrequencia = {
+  elaborador: {
+    nome: 'ISADORA PERESTRELO P. GOMES',
+    cargo: 'Sd PM Aux Adm de Pessoal',
+  },
+  conferencia: {
+    nome: 'GUSTAVO HENRIQUE BOTELHO',
+    cargo: '1º Ten Cmt de Pel',
+  },
+  comandante: {
+    nome: 'AFONSO PINHEIRO CALVI',
+    cargo: 'Cap PM Comandante',
+  },
+};
+
 export interface ExportarFrequenciaParams {
   mes: number;
   ano: number;
   opm?: string;
+  assinaturas?: AssinaturasFrequencia;
   resultado: ConsolidacaoFrequenciaResultado;
   extracoes: ResultadoExtracaoPdf[];
 }
@@ -74,7 +101,7 @@ function formatarSlugOpmArquivo(opm: string): string {
 }
 
 export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): Promise<string> {
-  const { mes, ano, opm, resultado, extracoes } = params;
+  const { mes, ano, opm, assinaturas, resultado, extracoes } = params;
   const mesAbrev = MESES_ABREV[mes - 1];
   const mesNome = MESES_NOMES[mes - 1];
   const totalDiasMes = diasNoMes(mes, ano);
@@ -84,6 +111,20 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
     '4º BPRv / 1ª Cia / 1º Pel'
   ).trim();
   const codOpmFinal = derivarCodigoOpm(opmFinal);
+  const assinaturasFinal: AssinaturasFrequencia = {
+    elaborador: {
+      nome: assinaturas?.elaborador?.nome?.trim() || ASSINATURAS_PADRAO.elaborador.nome,
+      cargo: assinaturas?.elaborador?.cargo?.trim() || ASSINATURAS_PADRAO.elaborador.cargo,
+    },
+    conferencia: {
+      nome: assinaturas?.conferencia?.nome?.trim() || ASSINATURAS_PADRAO.conferencia.nome,
+      cargo: assinaturas?.conferencia?.cargo?.trim() || ASSINATURAS_PADRAO.conferencia.cargo,
+    },
+    comandante: {
+      nome: assinaturas?.comandante?.nome?.trim() || ASSINATURAS_PADRAO.comandante.nome,
+      cargo: assinaturas?.comandante?.cargo?.trim() || ASSINATURAS_PADRAO.comandante.cargo,
+    },
+  };
 
   const wb = new ExcelJS.Workbook();
   wb.creator = opmFinal;
@@ -349,9 +390,9 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
   ws.mergeCells(`B${rSigNome}:I${rSigNome}`);
   ws.mergeCells(`K${rSigNome}:AB${rSigNome}`);
   ws.mergeCells(`AD${rSigNome}:AU${rSigNome}`);
-  ws.getCell(`B${rSigNome}`).value = 'ISADORA PERESTRELO P. GOMES';
-  ws.getCell(`K${rSigNome}`).value = 'GUSTAVO HENRIQUE BOTELHO';
-  ws.getCell(`AD${rSigNome}`).value = 'AFONSO PINHEIRO CALVI';
+  ws.getCell(`B${rSigNome}`).value = assinaturasFinal.elaborador.nome.toUpperCase();
+  ws.getCell(`K${rSigNome}`).value = assinaturasFinal.conferencia.nome.toUpperCase();
+  ws.getCell(`AD${rSigNome}`).value = assinaturasFinal.comandante.nome.toUpperCase();
   for (const colLetter of ['B', 'K', 'AD']) {
     const c = ws.getCell(`${colLetter}${rSigNome}`);
     c.font = { name: 'Arial', size: 10, bold: true };
@@ -367,9 +408,9 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
   ws.mergeCells(`B${rSigCargo}:I${rSigCargo}`);
   ws.mergeCells(`K${rSigCargo}:AB${rSigCargo}`);
   ws.mergeCells(`AD${rSigCargo}:AU${rSigCargo}`);
-  ws.getCell(`B${rSigCargo}`).value = 'Sd PM Aux Adm de Pessoal';
-  ws.getCell(`K${rSigCargo}`).value = '1º Ten Cmt de Pel';
-  ws.getCell(`AD${rSigCargo}`).value = 'Cap PM Comandante';
+  ws.getCell(`B${rSigCargo}`).value = assinaturasFinal.elaborador.cargo;
+  ws.getCell(`K${rSigCargo}`).value = assinaturasFinal.conferencia.cargo;
+  ws.getCell(`AD${rSigCargo}`).value = assinaturasFinal.comandante.cargo;
   for (const colLetter of ['B', 'K', 'AD']) {
     const c = ws.getCell(`${colLetter}${rSigCargo}`);
     c.font = { name: 'Arial', size: 9, bold: false };

@@ -63,4 +63,5 @@ export interface EscalaArquivada {
   postosNoturno?: PostoServico[];
   slotsOcultados?: string[];
   manualCorOverrides?: Record<string, string>;
+  efetivoSnapshot?: Policial[];
 }

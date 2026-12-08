@@ -31,6 +31,20 @@ export const ModalVisualizarEscala: React.FC<ModalVisualizarEscalaProps> = ({
   const postosNoturnoFinal =
     escala.postosNoturno && escala.postosNoturno.length > 0 ? escala.postosNoturno : postosNoturno;
 
+  const efetivoParaExibicao: Policial[] = (() => {
+    if (!escala.efetivoSnapshot || escala.efetivoSnapshot.length === 0) {
+      return efetivoPM;
+    }
+    const porRe = new Map<string, Policial>();
+    escala.efetivoSnapshot.forEach((p) => porRe.set(p.re, p));
+    efetivoPM.forEach((p) => {
+      if (!porRe.has(p.re)) {
+        porRe.set(p.re, p);
+      }
+    });
+    return Array.from(porRe.values());
+  })();
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-3 print-modal-root">
       <div className="bg-white text-slate-900 rounded-lg w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
@@ -71,7 +85,7 @@ export const ModalVisualizarEscala: React.FC<ModalVisualizarEscalaProps> = ({
             diasEscala={escala.diasEscala}
             postosDiurno={postosDiurnoFinal}
             postosNoturno={postosNoturnoFinal}
-            efetivoPM={efetivoPM}
+            efetivoPM={efetivoParaExibicao}
             escalaData={escala.escalaData}
             selecaoEquipeDias={escala.selecaoEquipeDias}
             equipesCadastradas={escala.equipesCadastradas}

@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Policial } from '../types';
-import { Users, RotateCw, Plus, Search, Filter, Pencil, Trash2, ChevronDown, Check } from 'lucide-react';
+import { Users, RotateCw, Plus, Pencil, Trash2, ChevronDown } from 'lucide-react';
 
 interface SidebarEfetivoProps {
   efetivoPM: Policial[];
+  pelotoesDisponiveis: string[];
   onCadastrarPM: (pm: Policial) => void;
   onEditarPM: (pm: Policial) => void;
   onRemoverPM: (pm: Policial) => void;
@@ -11,10 +12,9 @@ interface SidebarEfetivoProps {
   onNotificar: (mensagem: string, tipo?: 'sucesso' | 'aviso' | 'erro') => void;
 }
 
-const PELOTOES_DISPONIVEIS = ['1º Pelotão', '2º Pelotão', '3º Pelotão', 'TOR', 'Outros'];
-
 export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
   efetivoPM,
+  pelotoesDisponiveis,
   onCadastrarPM,
   onEditarPM,
   onRemoverPM,
@@ -26,12 +26,21 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
   const [re, setRe] = useState('');
   const [nome, setNome] = useState('');
   const [cep, setCep] = useState<'sim' | 'nao'>('sim');
-  const [pelotao, setPelotao] = useState('1º Pelotão');
+  const [pelotao, setPelotao] = useState(pelotoesDisponiveis[0] || '1º Pelotão');
 
   // Filter states
   const [termoBusca, setTermoBusca] = useState('');
-  const [pelotoesFiltro, setPelotoesFiltro] = useState<string[]>(PELOTOES_DISPONIVEIS);
+  const [pelotoesFiltro, setPelotoesFiltro] = useState<string[]>(pelotoesDisponiveis);
   const [dropdownFiltroAberto, setDropdownFiltroAberto] = useState(false);
+  const pelotoesConhecidosRef = useRef<Set<string>>(new Set(pelotoesDisponiveis));
+
+  useEffect(() => {
+    const novos = pelotoesDisponiveis.filter((p) => !pelotoesConhecidosRef.current.has(p));
+    if (novos.length > 0) {
+      novos.forEach((p) => pelotoesConhecidosRef.current.add(p));
+      setPelotoesFiltro((prev) => Array.from(new Set([...prev, ...novos])));
+    }
+  }, [pelotoesDisponiveis]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,7 +75,7 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
   };
 
   const marcarTodosPelotoes = (marcar: boolean) => {
-    setPelotoesFiltro(marcar ? PELOTOES_DISPONIVEIS : []);
+    setPelotoesFiltro(marcar ? pelotoesDisponiveis : []);
   };
 
   const efetivoFiltrado = useMemo(() => {
@@ -154,11 +163,11 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
               onChange={(e) => setPelotao(e.target.value)}
               className="w-full bg-[#101426] border border-[#2e3559] text-white rounded px-1.5 py-1 text-[11px] focus:outline-hidden focus:border-amber-400"
             >
-              <option value="1º Pelotão">1º Pelotão</option>
-              <option value="2º Pelotão">2º Pelotão</option>
-              <option value="3º Pelotão">3º Pelotão</option>
-              <option value="TOR">TOR</option>
-              <option value="Outros">Outros</option>
+              {pelotoesDisponiveis.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -182,7 +191,7 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
             className="w-full bg-[#15192d] border border-[#2e3559] text-slate-200 rounded px-2 py-1 text-[11px] flex items-center justify-between text-left hover:border-slate-500 transition-colors cursor-pointer"
           >
             <span className="truncate">
-              {pelotoesFiltro.length === PELOTOES_DISPONIVEIS.length
+              {pelotoesFiltro.length === pelotoesDisponiveis.length
                 ? 'Pelotões: Todos'
                 : pelotoesFiltro.length === 0
                 ? 'Pelotões: Nenhum'
@@ -209,7 +218,7 @@ export const SidebarEfetivo: React.FC<SidebarEfetivoProps> = ({
                   [ Nenhum ]
                 </button>
               </div>
-              {PELOTOES_DISPONIVEIS.map((p) => {
+              {pelotoesDisponiveis.map((p) => {
                 const checked = pelotoesFiltro.includes(p);
                 return (
                   <label

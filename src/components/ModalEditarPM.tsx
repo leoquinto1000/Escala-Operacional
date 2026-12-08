@@ -6,6 +6,7 @@ interface ModalEditarPMProps {
   isOpen: boolean;
   pm: Policial | null;
   efetivoPM: Policial[];
+  pelotoesDisponiveis: string[];
   onClose: () => void;
   onSave: (pmAtualizado: Policial, reAntigo: string) => void;
 }
@@ -14,6 +15,7 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({
   isOpen,
   pm,
   efetivoPM,
+  pelotoesDisponiveis,
   onClose,
   onSave,
 }) => {
@@ -149,11 +151,14 @@ export const ModalEditarPM: React.FC<ModalEditarPMProps> = ({
                 onChange={(e) => setPelotao(e.target.value)}
                 className="w-full bg-[#15192d] border border-[#2e3559] text-white rounded px-2.5 py-1.5 text-xs focus:outline-hidden focus:border-amber-400"
               >
-                <option value="1º Pelotão">1º Pelotão</option>
-                <option value="2º Pelotão">2º Pelotão</option>
-                <option value="3º Pelotão">3º Pelotão</option>
-                <option value="TOR">TOR</option>
-                <option value="Outros">Outros</option>
+                {pelotoesDisponiveis.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+                {pelotao && !pelotoesDisponiveis.includes(pelotao) && (
+                  <option value={pelotao}>{pelotao}</option>
+                )}
               </select>
             </div>
           </div>

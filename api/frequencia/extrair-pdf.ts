@@ -76,6 +76,7 @@ const extracaoPdfSchema = {
           tipoDescricao: { type: Type.STRING },
           dataInicioIso: { type: Type.STRING },
           dataTerminoIso: { type: Type.STRING },
+          terminoIndeterminado: { type: Type.BOOLEAN },
         },
         required: [
           'postoGrad',
@@ -86,6 +87,22 @@ const extracaoPdfSchema = {
           'dataInicioIso',
           'dataTerminoIso',
         ],
+      },
+    },
+    restricoesMedicas: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          postoGrad: { type: Type.STRING },
+          re: { type: Type.STRING },
+          nome: { type: Type.STRING },
+          categoria: { type: Type.STRING },
+          tipoDescricao: { type: Type.STRING },
+          dataInicioIso: { type: Type.STRING },
+          dataTerminoIso: { type: Type.STRING },
+        },
+        required: ['postoGrad', 're', 'nome', 'categoria', 'tipoDescricao', 'dataInicioIso', 'dataTerminoIso'],
       },
     },
     trocasEInversoes: {
@@ -155,6 +172,31 @@ const extracaoPdfSchema = {
         ],
       },
     },
+    regimes5x2: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          numeroObs: { type: Type.STRING },
+          textoOriginal: { type: Type.STRING },
+          policiais: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                postoGrad: { type: Type.STRING },
+                re: { type: Type.STRING },
+                nome: { type: Type.STRING },
+              },
+              required: ['postoGrad', 're', 'nome'],
+            },
+          },
+          dataInicioIso: { type: Type.STRING },
+          dataTerminoIso: { type: Type.STRING },
+        },
+        required: ['numeroObs', 'textoOriginal', 'policiais', 'dataInicioIso'],
+      },
+    },
     adidosExternos: {
       type: Type.ARRAY,
       items: {
@@ -163,6 +205,8 @@ const extracaoPdfSchema = {
           postoGrad: { type: Type.STRING },
           re: { type: Type.STRING },
           nome: { type: Type.STRING },
+          dataInicioIso: { type: Type.STRING },
+          destino: { type: Type.STRING },
         },
         required: ['postoGrad', 're', 'nome'],
       },
@@ -209,7 +253,7 @@ export default async function handler(req: VercelLikeReq, res: VercelLikeRes) {
 
     const ai = new GoogleGenAI({ apiKey });
     const systemInstruction = `Você é um auditor especialista em escalas operacionais da Polícia Militar do Estado de São Paulo.
-Extraia TODOS os dados da Página 1 (OPM no cabeçalho, todas as 7 datas das colunas e todas as alocações com duração calculada dinamicamente: <8h=0, >=8h e <12h=1, >=12h e <18h=2, >=18h e <24h=3) e da Página 2 (todos os afastamentos/férias/sobrestamento/LP/LTS/convalescença/cursos/folgas e observações numeradas de trocas, missões extras e adidos externos).`;
+Extraia TODOS os dados da Página 1 (OPM no cabeçalho, todas as 7 datas das colunas e todas as alocações com duração calculada dinamicamente: <8h=0, >=8h e <12h=1, >=12h e <18h=2, >=18h e <24h=3; remova *F*, (Enc), (M), (Aux) do nome) e da Página 2 (FERIAS, SOBRESTAMENTO, LP, DS=Dispensa de Serviço, LTS, CONVALESCENCA com terminoIndeterminado=true quando término for *** ou vazio, NUPCIAS, LIC_PATERNIDADE, LUTO, PAAPM, DIARIA_DILIGENCIA=Diária/Diligência com código 0, CURSO_CURTO incluindo EAP/Habilitação Fuzil/Habilitação AIN/Câmara Temática/SAT, CURSO_LONGO=CEP, FOLGA, DISPOSICAO, FS, regimes5x2, trocas, missões extras e adidosExternos apenas EM/P1..P6, EM/SetCor, CPRv - nunca Pelotão TOR).`;
 
     const solicitar = (model: string, useThinking: boolean) =>
       ai.models.generateContent({

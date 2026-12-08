@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import {
   ConsolidacaoFrequenciaResultado,
+  LancamentoExtraManual,
   ResultadoExtracaoPdf,
 } from '../types/frequencia';
 import {
@@ -72,6 +73,7 @@ export interface ExportarFrequenciaParams {
   assinaturas?: AssinaturasFrequencia;
   resultado: ConsolidacaoFrequenciaResultado;
   extracoes: ResultadoExtracaoPdf[];
+  lancamentosExtras?: LancamentoExtraManual[];
 }
 
 function derivarCodigoOpm(opm: string): string {
@@ -101,7 +103,7 @@ function formatarSlugOpmArquivo(opm: string): string {
 }
 
 export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): Promise<string> {
-  const { mes, ano, opm, assinaturas, resultado, extracoes } = params;
+  const { mes, ano, opm, assinaturas, resultado, extracoes, lancamentosExtras = [] } = params;
   const mesAbrev = MESES_ABREV[mes - 1];
   const mesNome = MESES_NOMES[mes - 1];
   const totalDiasMes = diasNoMes(mes, ano);
@@ -308,10 +310,21 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
 
       // Cores de destaque
+      const isAlertaAusencia =
+        dia <= totalDiasMes && codigo === '' && Boolean(linha.diasAlertaAusencia?.[dia]);
+      const isAmareloEspecial =
+        codigo === 'LP' ||
+        codigo === 'LTS' ||
+        codigo === 'DS' ||
+        codigo === 'CV' ||
+        (dia <= totalDiasMes && Boolean(linha.diasDestaqueAmarelo?.[dia]));
+
       if (codigo === 'F') {
         cell.fill = fillSolido('FF9900');
-      } else if (codigo === 'LP' || codigo === 'LTS') {
+      } else if (isAmareloEspecial) {
         cell.fill = fillSolido('FFFF00');
+      } else if (isAlertaAusencia) {
+        cell.fill = fillSolido('FF6666');
       } else if (dia <= totalDiasMes && isFimDeSemana(ano, mes, dia)) {
         cell.fill = fillSolido('CCCCFF');
       }
@@ -327,11 +340,11 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
     cellMeiaDA.font = { name: 'Arial', size: 10, bold: true };
     cellMeiaDA.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    // AL{r}:AM{r} (AA) — Fórmula dinâmica
+    // AL{r}:AM{r} (AA) — Fórmula dinâmica (inclui código "0")
     ws.mergeCells(`AL${r}:AM${r}`);
     const cellAA = ws.getCell(`AL${r}`);
     cellAA.value = {
-      formula: `COUNTIF(E${r}:AI${r},1)+COUNTIF(E${r}:AI${r},2)+COUNTIF(E${r}:AI${r},3)`,
+      formula: `COUNTIF(E${r}:AI${r},0)+COUNTIF(E${r}:AI${r},1)+COUNTIF(E${r}:AI${r},2)+COUNTIF(E${r}:AI${r},3)`,
       result: linha.aa,
     };
     cellAA.font = { name: 'Arial', size: 10, bold: true };
@@ -617,6 +630,35 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
       wsAudit.getCell(ar, 3).value = novo.nome;
       wsAudit.getCell(ar, 4).value = novo.confirmado ? 'INCLUÍDO' : 'EXCLUÍDO PELO CONFERIDOR';
       wsAudit.getCell(ar, 5).value = novo.origemArquivos.join(', ');
+      aplicarBordaIntervalo(wsAudit, ar, 1, ar, 5);
+      ar++;
+    }
+  }
+  ar++;
+
+  // Seção 6: Lançamentos Extras Manuais (Fora da Escala PDF)
+  addSectionHeader('6. LANÇAMENTOS EXTRAS MANUAIS (FORA DA ESCALA PDF)', [
+    'Policial',
+    'Tipo / Código',
+    'Período',
+    'Sobrescreve?',
+    'Justificativa (OBSERVAÇÃO)',
+  ]);
+  if (lancamentosExtras.length === 0) {
+    wsAudit.mergeCells(`A${ar}:E${ar}`);
+    wsAudit.getCell(`A${ar}`).value = 'Nenhum lançamento extra manual adicionado.';
+    aplicarBordaIntervalo(wsAudit, ar, 1, ar, 5);
+    ar++;
+  } else {
+    for (const ex of lancamentosExtras) {
+      wsAudit.getCell(ar, 1).value = `${ex.postoGrad} ${ex.re} ${ex.nome}`;
+      wsAudit.getCell(ar, 2).value = ex.tipo === 'A_AMARELO' ? 'A (Destaque Amarelo)' : ex.tipo;
+      wsAudit.getCell(ar, 3).value =
+        ex.dataInicioIso === ex.dataTerminoIso
+          ? formatarDataBr(ex.dataInicioIso)
+          : `${formatarDataBr(ex.dataInicioIso)} a ${formatarDataBr(ex.dataTerminoIso)}`;
+      wsAudit.getCell(ar, 4).value = ex.sobrescrever ? 'Sim' : 'Não';
+      wsAudit.getCell(ar, 5).value = ex.observacao || '-';
       aplicarBordaIntervalo(wsAudit, ar, 1, ar, 5);
       ar++;
     }

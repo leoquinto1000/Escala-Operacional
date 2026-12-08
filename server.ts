@@ -105,11 +105,29 @@ const extracaoPdfSchema = {
           categoria: {
             type: Type.STRING,
             description:
-              'Uma de: FERIAS, SOBRESTAMENTO, LP, LTS, CONVALESCENCA, CURSO_CURTO, CURSO_LONGO, FOLGA, LUTO, DISPOSICAO, FS, OUTRO',
+              'Uma de: FERIAS, SOBRESTAMENTO, LP, LTS, DS, CONVALESCENCA, NUPCIAS, LIC_PATERNIDADE, PAAPM, DIARIA_DILIGENCIA, CURSO_CURTO, CURSO_LONGO, FOLGA, LUTO, DISPOSICAO, FS, OUTRO',
           },
           tipoDescricao: { type: Type.STRING, description: 'Texto original da coluna Tipo' },
           dataInicioIso: { type: Type.STRING, description: 'Data de início em YYYY-MM-DD (corrigir erros de digitação óbvios como 18/011/26 -> 2026-11-18)' },
-          dataTerminoIso: { type: Type.STRING, description: 'Data de término em YYYY-MM-DD (se *** ou vazio, usar dataInicioIso)' },
+          dataTerminoIso: { type: Type.STRING, description: 'Data de término em YYYY-MM-DD (se *** ou vazio, usar dataInicioIso e marcar terminoIndeterminado=true)' },
+          terminoIndeterminado: { type: Type.BOOLEAN, description: 'true quando a coluna Término estiver com *** ou em aberto (ex: Sobrestamento parcial ou Convalescença/LTS sem data final)' },
+        },
+        required: ['postoGrad', 're', 'nome', 'categoria', 'tipoDescricao', 'dataInicioIso', 'dataTerminoIso'],
+      },
+    },
+    restricoesMedicas: {
+      type: Type.ARRAY,
+      description: 'Linhas do quadro Restrição Médica / Operacional da Página 2 (usado para delimitar término de Convalescença em aberto)',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          postoGrad: { type: Type.STRING },
+          re: { type: Type.STRING },
+          nome: { type: Type.STRING },
+          categoria: { type: Type.STRING },
+          tipoDescricao: { type: Type.STRING },
+          dataInicioIso: { type: Type.STRING },
+          dataTerminoIso: { type: Type.STRING },
         },
         required: ['postoGrad', 're', 'nome', 'categoria', 'tipoDescricao', 'dataInicioIso', 'dataTerminoIso'],
       },
@@ -186,16 +204,44 @@ const extracaoPdfSchema = {
         required: ['numeroObs', 'textoOriginal', 'policiais', 'dataInicioIso', 'dataTerminoIso', 'codigoSugerido', 'observacao'],
       },
     },
+    regimes5x2: {
+      type: Type.ARRAY,
+      description: 'Observações numeradas da Página 2 determinando regime 5x2 (08h às 18h) para policiais a partir de determinada data',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          numeroObs: { type: Type.STRING },
+          textoOriginal: { type: Type.STRING },
+          policiais: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                postoGrad: { type: Type.STRING },
+                re: { type: Type.STRING },
+                nome: { type: Type.STRING },
+              },
+              required: ['postoGrad', 're', 'nome'],
+            },
+          },
+          dataInicioIso: { type: Type.STRING },
+          dataTerminoIso: { type: Type.STRING },
+        },
+        required: ['numeroObs', 'textoOriginal', 'policiais', 'dataInicioIso'],
+      },
+    },
     adidosExternos: {
       type: Type.ARRAY,
       description:
-        'Policiais listados exclusivamente nas observações permanentes (itens 06 a 20) como adidos/à disposição do EM/P2, EM/P4, EM/SetCor ou CPRv',
+        'Policiais listados exclusivamente nas observações como adidos/à disposição do EM/P2, EM/P4, EM/P5, EM/SetCor ou CPRv (NUNCA incluir Adido ao Pelotão TOR). Informe dataInicioIso (YYYY-MM-DD de "A contar de ...") e destino quando constarem.',
       items: {
         type: Type.OBJECT,
         properties: {
           postoGrad: { type: Type.STRING },
           re: { type: Type.STRING },
           nome: { type: Type.STRING },
+          dataInicioIso: { type: Type.STRING },
+          destino: { type: Type.STRING },
         },
         required: ['postoGrad', 're', 'nome'],
       },
@@ -343,24 +389,30 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
      * 3: duração ou dobra contínua igual ou superior a 18h e inferior a 24h (>= 18h e < 24h).
 
 3. TABELAS DE AFASTAMENTOS DA PÁGINA 2 (afastamentosPagina2):
-   - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 02/11/2026 a 31/12/2026):
+   - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 24/08/2026 a 02/10/2026):
      * Férias -> categoria "FERIAS"
-     * Sobrestamento -> categoria "SOBRESTAMENTO" (NUNCA classifique Sobrestamento como FERIAS!)
+     * Sobrestamento -> categoria "SOBRESTAMENTO" (NUNCA classifique Sobrestamento como FERIAS! Se o término for "***", defina terminoIndeterminado: true; se tiver data final específica, defina terminoIndeterminado: false)
      * Licença Prêmio -> categoria "LP"
-     * LTS -> categoria "LTS"
-     * Convalescença médica -> categoria "CONVALESCENCA"
-     * Cursos curtos diurnos (EAP CB/SD, EAP SGT, Habilitação Fuzil, SAT) -> categoria "CURSO_CURTO"
-     * Cursos longos externos (CEP- Policiamento Rodoviário) -> categoria "CURSO_LONGO"
+     * Dispensa de Serviço / Dispensa do Serviço / DS -> categoria "DS"
+     * LTS -> categoria "LTS" (se término vazio ou "***", marque terminoIndeterminado: true)
+     * Convalescença médica / Conval -> categoria "CONVALESCENCA" (se término vazio ou "***", marque terminoIndeterminado: true)
+     * Núpcias -> categoria "NUPCIAS"
+     * Licença Paternidade -> categoria "LIC_PATERNIDADE"
+     * PAAPM -> categoria "PAAPM"
+     * Cursos curtos/instruções locais (EAP CB/SD, EAP SGT, Habilitação Fuzil, Habilitação AIN, Câmara Temática, SAT) -> categoria "CURSO_CURTO"
+     * Cursos longos externos (CEP - Policiamento Rodoviário / Policiamento de Trânsito Rodoviário) -> categoria "CURSO_LONGO"
      * Folga mensal, Folga Eleição / Eleições -> categoria "FOLGA"
      * Luto -> categoria "LUTO"
      * A disposição do CPRv / outra OPM -> categoria "DISPOSICAO"
      * Falta ao Serviço -> categoria "FS"
+   - Extraia também o quadro Restrição Médica / Operacional em restricoesMedicas.
    - Corrija erros de digitação óbvios em datas (ex: "18/011/26" -> "2026-11-18").
 
 4. OBSERVAÇÕES NUMERADAS DA PÁGINA 2:
-   - trocasEInversoes: extraia todas as observações de troca ou inversão de serviço (ex: "Em 08NOV26 o Sd PM ... troca serviço com ..., a compensação se dará em 30NOV26", "Nos dias ... inverte serviço com ...").
-   - missoesExtras: extraia missões especiais citadas nas observações (ex: motorista de Oficial 08h-18h -> codigoSugerido 1; Campeonato Desportivo -> codigoSugerido 1; Escolta ENEM 05h45 às 18h -> codigoSugerido 2; CCO AutoBan 11h às 23h -> codigoSugerido 2).
-   - adidosExternos: extraia todos os policiais listados nos itens fixos (06 a 20) como adidos/à disposição de EM/P2, EM/P4, EM/SetCor ou CPRv.`;
+   - trocasEInversoes: extraia todas as observações de troca ou inversão de serviço.
+   - missoesExtras: extraia missões especiais (motorista de Oficial, escolta ENEM, Eleição, Campeonato Desportivo, Câmara Temática, Habilitação AIN, turno especial CCO AutoBan).
+   - regimes5x2: extraia observações que determinem regime 5x2 (08h às 18h) a partir de determinada data.
+   - adidosExternos: extraia SOMENTE adidos administrativos externos (EM/P1..P6, EM P/4, EM P/5, EM/SetCor ou CPRv). NUNCA inclua policiais adidos ao Pelotão TOR.`;
 
     const solicitarExtracao = (modelName: string, useThinkingLevel: boolean) =>
       ai.models.generateContent({

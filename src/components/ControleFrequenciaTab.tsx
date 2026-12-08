@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Download,
   FileSpreadsheet,
   FileText,
   Loader2,
   PenLine,
+  PlusCircle,
   RefreshCw,
   RotateCcw,
   Search,
@@ -23,8 +25,10 @@ import {
 } from 'lucide-react';
 import {
   CodigoFrequencia,
+  LancamentoExtraManual,
   RegistroPlanilhaBase,
   ResultadoExtracaoPdf,
+  TipoLancamentoExtra,
 } from '../types/frequencia';
 import {
   CODIGOS_DISPONIVEIS,
@@ -34,6 +38,8 @@ import {
   isFimDeSemana,
   MESES_ABREV,
   MESES_NOMES,
+  normalizarPatente,
+  normalizarReBase,
 } from '../utils/frequenciaEngine';
 import { parsePlanilhaBase } from '../utils/planilhaBaseParser';
 import {
@@ -44,6 +50,41 @@ import {
 import { extrairEscalaPdfNoNavegador } from '../utils/pdfEscalaBrowserParser';
 
 const STORAGE_KEY_ASSINATURAS = 'bprv_frequencia_assinaturas_v1';
+const STORAGE_KEY_EXTRAS = 'bprv_frequencia_extras_v1';
+
+const OPCOES_TIPO_EXTRA: Array<{ value: TipoLancamentoExtra; label: string }> = [
+  { value: '1', label: '1 — Serviço / Curso / Missão (8h a 12h: EAP, Câmara Temática, Hab. AIN, Eleição)' },
+  { value: '0', label: '0 — Diária Diligência / Serviço < 8h (0 em 1/2 DA, +1 em AA)' },
+  { value: '2', label: '2 — Turno Operacional (12h a 18h)' },
+  { value: '3', label: '3 — Dobra Contínua (18h a 24h)' },
+  { value: 'DS', label: 'DS — Dispensa do Serviço (Fundo Amarelo, sem 1/2 DA / AA)' },
+  { value: 'CV', label: 'CV — Convalescença Médica (Fundo Amarelo, sem 1/2 DA / AA)' },
+  { value: 'A_AMARELO', label: 'A (Amarelo) — Núpcias, Lic. Paternidade, Luto ou Fim CEP' },
+  { value: 'F', label: 'F — Férias (Fundo Laranja)' },
+  { value: 'LP', label: 'LP — Licença-Prêmio (Fundo Amarelo)' },
+  { value: 'LTS', label: 'LTS — Licença Tratamento de Saúde (Fundo Amarelo)' },
+  { value: 'A', label: 'A — Folga / Afastamento comum' },
+  { value: 'FS', label: 'FS — Falta ao Serviço' },
+  { value: 'REGIME_5X2', label: 'Regime 5x2 — Seg a Sex = 1 / Sáb e Dom = A' },
+  { value: 'BRANCO', label: 'Em branco — Curso Longo Externo / Inatividade / TOR / Transferência' },
+];
+
+const LABEL_CURTO_TIPO_EXTRA: Record<TipoLancamentoExtra, string> = {
+  '0': '0 (<8h)',
+  '1': '1 (8h–12h)',
+  '2': '2 (12h–18h)',
+  '3': '3 (18h–24h)',
+  DS: 'DS (Dispensa)',
+  CV: 'CV (Conval.)',
+  A_AMARELO: 'A (Amarelo)',
+  F: 'F (Férias)',
+  LP: 'LP',
+  LTS: 'LTS',
+  A: 'A (Folga)',
+  FS: 'FS',
+  REGIME_5X2: 'Regime 5x2',
+  BRANCO: 'Em branco',
+};
 
 function carregarAssinaturasSalvas(): AssinaturasFrequencia {
   try {
@@ -66,6 +107,17 @@ function carregarAssinaturasSalvas(): AssinaturasFrequencia {
     };
   } catch {
     return ASSINATURAS_PADRAO;
+  }
+}
+
+function carregarExtrasSalvos(): LancamentoExtraManual[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_EXTRAS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LancamentoExtraManual[]) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -186,7 +238,7 @@ function contarAlocacoesNaCompetencia(
   return (ext.alocacoesPagina1 || []).filter((a) => (a.dataIso || '').startsWith(prefix)).length;
 }
 
-type AbaAuditoria = 'divergencias' | 'novos' | 'regras' | 'conflitos';
+type AbaAuditoria = 'divergencias' | 'novos' | 'regras' | 'conflitos' | 'justificativas';
 
 export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ onNotificar }) => {
   const [mes, setMes] = useState<number>(11); // NOV padrão
@@ -205,6 +257,20 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [regrasAtivas, setRegrasAtivas] = useState<Record<string, boolean>>({});
   const [edicoesManuais, setEdicoesManuais] = useState<Record<string, CodigoFrequencia>>({});
   const [observacoesManuais, setObservacoesManuais] = useState<Record<string, string>>({});
+  const [lancamentosExtras, setLancamentosExtras] =
+    useState<LancamentoExtraManual[]>(carregarExtrasSalvos);
+
+  // Estado do formulário de Lançamento Extra (Fora da Escala PDF)
+  const [painelExtrasAberto, setPainelExtrasAberto] = useState(false);
+  const [extraPmSelecionado, setExtraPmSelecionado] = useState<string>('__manual__');
+  const [extraPostoManual, setExtraPostoManual] = useState('Sd PM');
+  const [extraReManual, setExtraReManual] = useState('');
+  const [extraNomeManual, setExtraNomeManual] = useState('');
+  const [extraTipo, setExtraTipo] = useState<TipoLancamentoExtra>('1');
+  const [extraDataInicio, setExtraDataInicio] = useState('');
+  const [extraDataTermino, setExtraDataTermino] = useState('');
+  const [extraObservacao, setExtraObservacao] = useState('');
+  const [extraSobrescrever, setExtraSobrescrever] = useState(true);
 
   const [modoLeitura, setModoLeitura] = useState<'local' | 'gemini'>('local');
   const [processando, setProcessando] = useState(false);
@@ -217,6 +283,14 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [abaAuditoria, setAbaAuditoria] = useState<AbaAuditoria>('divergencias');
   const [assinaturas, setAssinaturas] = useState<AssinaturasFrequencia>(carregarAssinaturasSalvas);
   const [painelAssinaturasAberto, setPainelAssinaturasAberto] = useState(false);
+
+  const salvarExtrasStorage = (lista: LancamentoExtraManual[]) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_EXTRAS, JSON.stringify(lista));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
 
   const atualizarAssinatura = (
     bloco: keyof AssinaturasFrequencia,
@@ -272,6 +346,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         regrasAtivas,
         edicoesManuais,
         observacoesManuais,
+        lancamentosExtras,
       }),
     [
       mes,
@@ -283,8 +358,104 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       regrasAtivas,
       edicoesManuais,
       observacoesManuais,
+      lancamentosExtras,
     ]
   );
+
+  const linhasComJustificativa = useMemo(
+    () => consolidado.linhas.filter((l) => l.observacao.trim().length > 0),
+    [consolidado.linhas]
+  );
+
+  const extrasDoMesAtual = useMemo(() => {
+    const mesPrefix = `${ano}-${String(mes).padStart(2, '0')}-`;
+    const mesIni = `${mesPrefix}01`;
+    const mesFim = `${mesPrefix}${String(totalDiasMes).padStart(2, '0')}`;
+    return lancamentosExtras.filter((ex) => {
+      const fim = ex.dataTerminoIso || ex.dataInicioIso;
+      return ex.dataInicioIso <= mesFim && fim >= mesIni;
+    });
+  }, [lancamentosExtras, ano, mes, totalDiasMes]);
+
+  const handleAdicionarLancamentoExtra = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extraDataInicio) {
+      onNotificar('Informe pelo menos a Data de Início do lançamento extra.', 'aviso');
+      return;
+    }
+    const fimFinal = extraDataTermino || extraDataInicio;
+    if (fimFinal < extraDataInicio) {
+      onNotificar('A Data de Término não pode ser anterior à Data de Início.', 'erro');
+      return;
+    }
+
+    let postoFinal = '';
+    let reFinal = '';
+    let nomeFinal = '';
+    let reBaseFinal = '';
+
+    if (extraPmSelecionado !== '__manual__') {
+      const linha = consolidado.linhas.find((l) => l.reBase === extraPmSelecionado);
+      if (linha) {
+        postoFinal = linha.postoGrad;
+        reFinal = linha.re;
+        nomeFinal = linha.nome;
+        reBaseFinal = linha.reBase;
+      }
+    }
+
+    if (!reBaseFinal) {
+      const reLimpo = extraReManual.trim().toUpperCase();
+      const nomeLimpo = extraNomeManual.trim();
+      if (!reLimpo || !nomeLimpo) {
+        onNotificar('Selecione um policial da lista ou informe Posto/Grad, RE e Nome.', 'aviso');
+        return;
+      }
+      postoFinal = normalizarPatente(extraPostoManual);
+      reFinal = reLimpo;
+      nomeFinal = nomeLimpo;
+      reBaseFinal = normalizarReBase(reLimpo);
+    }
+
+    const novoItem: LancamentoExtraManual = {
+      id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      reBase: reBaseFinal,
+      postoGrad: postoFinal,
+      re: reFinal,
+      nome: nomeFinal,
+      tipo: extraTipo,
+      dataInicioIso: extraDataInicio,
+      dataTerminoIso: fimFinal,
+      observacao: extraObservacao.trim().toUpperCase(),
+      sobrescrever: extraSobrescrever,
+    };
+
+    const atualizada = [...lancamentosExtras, novoItem];
+    setLancamentosExtras(atualizada);
+    salvarExtrasStorage(atualizada);
+
+    setExtraObservacao('');
+    setExtraDataTermino('');
+    if (extraPmSelecionado === '__manual__') {
+      setExtraReManual('');
+      setExtraNomeManual('');
+    }
+    onNotificar(
+      `Lançamento extra adicionado para ${postoFinal} ${reFinal} ${nomeFinal} e aplicado automaticamente à grade.`
+    );
+  };
+
+  const handleRemoverLancamentoExtra = (id: string) => {
+    const atualizada = lancamentosExtras.filter((item) => item.id !== id);
+    setLancamentosExtras(atualizada);
+    salvarExtrasStorage(atualizada);
+  };
+
+  const handleLimparLancamentosExtras = () => {
+    setLancamentosExtras([]);
+    salvarExtrasStorage([]);
+    onNotificar('Todos os lançamentos extras manuais foram removidos.', 'aviso');
+  };
 
   const linhasFiltradas = useMemo(() => {
     const q = buscaEfetivo.trim().toLowerCase();
@@ -569,6 +740,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         assinaturas,
         resultado: consolidado,
         extracoes: extracoesConcluidas,
+        lancamentosExtras: extrasDoMesAtual,
       });
       onNotificar(`Planilha oficial "${nomeArquivo}" exportada com sucesso!`);
     } catch (err) {
@@ -588,15 +760,23 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     }));
   };
 
-  const getCellStyleClasses = (codigo: CodigoFrequencia, isFds: boolean, isManual: boolean) => {
+  const getCellStyleClasses = (
+    codigo: CodigoFrequencia,
+    isFds: boolean,
+    isManual: boolean,
+    isAmareloEspecial: boolean,
+    isAlertaAusencia: boolean
+  ) => {
     let base =
       'w-full h-7 text-center text-[11px] font-bold rounded-none outline-none cursor-pointer appearance-none transition-colors border-0 ';
     if (codigo === 'F') {
       base += 'bg-[#FF9900] text-slate-950 ';
-    } else if (codigo === 'LP' || codigo === 'LTS') {
+    } else if (codigo === 'LP' || codigo === 'LTS' || codigo === 'DS' || codigo === 'CV' || isAmareloEspecial) {
       base += 'bg-[#FFFF00] text-slate-950 ';
     } else if (codigo === 'FS') {
       base += 'bg-red-500 text-white ';
+    } else if (isAlertaAusencia && codigo === '') {
+      base += 'bg-[#FF6666] text-white hover:bg-[#ff5252] ';
     } else if (isFds) {
       base += 'bg-[#CCCCFF] text-slate-950 ';
     } else if (codigo === '1' || codigo === '2' || codigo === '3' || codigo === '0') {
@@ -1084,6 +1264,274 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         )}
       </div>
 
+      {/* 4. Lançamentos Extras (Eventos que não constam na escala PDF) */}
+      <div className="bg-[#15192d] border border-[#2e3559] rounded-lg px-3 py-2 flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setPainelExtrasAberto((v) => !v)}
+            className="flex items-center gap-2 text-left cursor-pointer group"
+          >
+            <PlusCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="text-xs font-bold text-white uppercase tracking-wide group-hover:text-emerald-300 transition-colors">
+              4. Lançamentos Extras — Fora da Escala PDF ({extrasDoMesAtual.length} em{' '}
+              {MESES_ABREV[mes - 1]}/{ano}
+              {lancamentosExtras.length > extrasDoMesAtual.length
+                ? ` • ${lancamentosExtras.length} total`
+                : ''}
+              )
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {lancamentosExtras.length > 0 && (
+              <button
+                type="button"
+                onClick={handleLimparLancamentosExtras}
+                className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-red-400 hover:bg-red-950/60 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                Limpar Extras
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPainelExtrasAberto((v) => !v)}
+              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[#222744] hover:bg-[#2e3559] text-emerald-300 border border-[#3a4370] cursor-pointer"
+            >
+              {painelExtrasAberto ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" /> Ocultar
+                </>
+              ) : (
+                <>
+                  <PlusCircle className="w-3.5 h-3.5" /> Adicionar Evento Extra
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {painelExtrasAberto && (
+          <div className="pt-2 border-t border-[#252c4a] flex flex-col gap-3">
+            <p className="text-[11px] text-slate-400">
+              Insira aqui eventos que não constam nos PDFs enviados (ex.: sobrestamento pontual, Eleição, Dispensa de Serviço, Câmara Temática, Habilitação AIN, Convalescença, Núpcias, Licença Paternidade, expediente &lt; 8h ou Regime 5x2). Eles entram automaticamente no cálculo da grade, nas fórmulas de 1/2 DA / AA e na exportação Excel.
+            </p>
+
+            <form
+              onSubmit={handleAdicionarLancamentoExtra}
+              className="bg-[#0f1322] border border-[#252c4a] rounded-md p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2"
+            >
+              {/* Seletor de Policial */}
+              <div className="md:col-span-4">
+                <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                  Policial
+                </label>
+                <select
+                  value={extraPmSelecionado}
+                  onChange={(e) => setExtraPmSelecionado(e.target.value)}
+                  className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  <option value="__manual__" className="bg-[#15192d] text-amber-300">
+                    + Informar Policial Manualmente (RE / Nome)
+                  </option>
+                  {consolidado.linhas.map((l) => (
+                    <option key={l.reBase} value={l.reBase} className="bg-[#15192d] text-white">
+                      {l.postoGrad} {l.re} {l.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Tipo / Código */}
+              <div className="md:col-span-5">
+                <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                  Tipo / Código a Aplicar
+                </label>
+                <select
+                  value={extraTipo}
+                  onChange={(e) => setExtraTipo(e.target.value as TipoLancamentoExtra)}
+                  className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
+                >
+                  {OPCOES_TIPO_EXTRA.map((opt) => (
+                    <option key={opt.value} value={opt.value} className="bg-[#15192d] text-white">
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Data Início */}
+              <div className="md:col-span-3 grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                    Data Início *
+                  </label>
+                  <input
+                    type="date"
+                    value={extraDataInicio}
+                    onChange={(e) => {
+                      setExtraDataInicio(e.target.value);
+                      if (!extraDataTermino) setExtraDataTermino(e.target.value);
+                    }}
+                    required
+                    className="w-full bg-[#15192d] border border-[#2e3559] rounded px-1.5 py-1 text-[11px] text-white font-mono outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                    Data Término
+                  </label>
+                  <input
+                    type="date"
+                    value={extraDataTermino}
+                    onChange={(e) => setExtraDataTermino(e.target.value)}
+                    className="w-full bg-[#15192d] border border-[#2e3559] rounded px-1.5 py-1 text-[11px] text-white font-mono outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              {/* Campos manuais de policial (se __manual__) */}
+              {extraPmSelecionado === '__manual__' && (
+                <>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                      Posto / Grad
+                    </label>
+                    <select
+                      value={extraPostoManual}
+                      onChange={(e) => setExtraPostoManual(e.target.value)}
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white outline-none focus:border-emerald-400"
+                    >
+                      <option value="1º Ten PM">1º Ten PM</option>
+                      <option value="2º Ten PM">2º Ten PM</option>
+                      <option value="Subten PM">Subten PM</option>
+                      <option value="1º Sgt PM">1º Sgt PM</option>
+                      <option value="2º Sgt PM">2º Sgt PM</option>
+                      <option value="3º Sgt PM">3º Sgt PM</option>
+                      <option value="Cb PM">Cb PM</option>
+                      <option value="Sd PM">Sd PM</option>
+                    </select>
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                      RE *
+                    </label>
+                    <input
+                      type="text"
+                      value={extraReManual}
+                      onChange={(e) => setExtraReManual(e.target.value)}
+                      placeholder="Ex: 148798-1"
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs font-mono text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                      Nome de Guerra *
+                    </label>
+                    <input
+                      type="text"
+                      value={extraNomeManual}
+                      onChange={(e) => setExtraNomeManual(e.target.value)}
+                      placeholder="Ex: LARISSA"
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* Justificativa OBSERVAÇÃO */}
+              <div className={extraPmSelecionado === '__manual__' ? 'md:col-span-5' : 'md:col-span-7'}>
+                <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                  Justificativa para coluna OBSERVAÇÃO (opcional — concatena com /)
+                </label>
+                <input
+                  type="text"
+                  value={extraObservacao}
+                  onChange={(e) => setExtraObservacao(e.target.value)}
+                  placeholder="Ex: ELEIÇÃO 25OUT26, DS 30OUT26, CONVAL 01OUT26, CAMARA TEMATICA 22OUT26, NUPCIAIS..."
+                  className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white uppercase outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              {/* Sobrescrever + Botão Adicionar */}
+              <div
+                className={`${
+                  extraPmSelecionado === '__manual__' ? 'md:col-span-12' : 'md:col-span-5'
+                } flex flex-wrap items-center justify-between gap-2 pt-1`}
+              >
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={extraSobrescrever}
+                    onChange={(e) => setExtraSobrescrever(e.target.checked)}
+                    className="accent-emerald-500 cursor-pointer"
+                  />
+                  Sobrescrever escala/férias existentes nessas datas
+                </label>
+
+                <button
+                  type="submit"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-colors"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  Inserir na Frequência
+                </button>
+              </div>
+            </form>
+
+            {/* Lista dos lançamentos extras já inseridos */}
+            {lancamentosExtras.length > 0 && (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                {lancamentosExtras.map((ex) => {
+                  const ativoNoMes = extrasDoMesAtual.some((item) => item.id === ex.id);
+                  return (
+                    <div
+                      key={ex.id}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded px-2.5 py-1.5 text-xs border ${
+                        ativoNoMes
+                          ? 'bg-[#0f1322] border-emerald-500/35'
+                          : 'bg-[#0f1322]/60 border-[#252c4a] opacity-70'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-600/40 text-emerald-300 font-bold text-[10px]">
+                          {LABEL_CURTO_TIPO_EXTRA[ex.tipo]}
+                        </span>
+                        <span className="font-bold text-white">
+                          {ex.postoGrad} {ex.re} {ex.nome}
+                        </span>
+                        <span className="text-[11px] font-mono text-amber-300">
+                          {ex.dataInicioIso === ex.dataTerminoIso
+                            ? formatarDataBr(ex.dataInicioIso)
+                            : `${formatarDataBr(ex.dataInicioIso)} a ${formatarDataBr(ex.dataTerminoIso)}`}
+                        </span>
+                        {ex.observacao && (
+                          <span className="text-[11px] text-slate-300 truncate">
+                            • Obs: <strong className="text-slate-100">{ex.observacao}</strong>
+                          </span>
+                        )}
+                        {!ativoNoMes && (
+                          <span className="text-[10px] text-slate-500 italic">(outro mês)</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoverLancamentoExtra(ex.id)}
+                        title="Remover lançamento extra"
+                        className="text-slate-500 hover:text-red-400 p-1 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Aviso de Divergência de Competência (PDFs de outro mês/ano) */}
       {extracoesConcluidas.length > 0 &&
         competenciaDetectadaPdfs &&
@@ -1118,13 +1566,13 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         )}
 
       {/* Bloco de Alertas e Divergências (Auditoria Interativa) */}
-      {(totalAlertas > 0 || extracoesConcluidas.length > 0) && (
+      {(totalAlertas > 0 || extracoesConcluidas.length > 0 || linhasComJustificativa.length > 0) && (
         <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400" />
               <h3 className="text-xs font-bold text-white uppercase tracking-wide">
-                Alertas e Divergências Pré-Exportação ({totalAlertas})
+                Alertas, Divergências e Justificativas Pré-Exportação ({totalAlertas})
               </h3>
             </div>
 
@@ -1176,6 +1624,18 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
                 Conflitos Pág. 1 × Pág. 2 ({consolidado.conflitos.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAbaAuditoria('justificativas')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  abaAuditoria === 'justificativas'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#222744] text-slate-300 hover:bg-[#2e3559]'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Justificativas Auto ({linhasComJustificativa.length})
               </button>
             </div>
           </div>
@@ -1372,6 +1832,32 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 )}
               </>
             )}
+
+            {abaAuditoria === 'justificativas' && (
+              <>
+                {linhasComJustificativa.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Nenhuma justificativa gerada automaticamente na coluna OBSERVAÇÃO para {MESES_NOMES[mes - 1]}/{ano}.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {linhasComJustificativa.map((l) => (
+                      <div
+                        key={l.reBase}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#15192d] border border-emerald-500/30 rounded px-3 py-1.5 text-xs"
+                      >
+                        <span className="font-bold text-white whitespace-nowrap">
+                          {l.postoGrad} {l.re} {l.nome}
+                        </span>
+                        <span className="text-[11px] font-semibold text-emerald-300 text-right">
+                          {l.observacao}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1403,7 +1889,10 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#FF9900] inline-block" /> Férias (F)
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] inline-block" /> LP / LTS
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] inline-block" /> LP / LTS / DS / CV / Afast.
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF6666] inline-block" /> Sem registro / CEP
               </span>
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#99CCFF] inline-block" /> Oficial
@@ -1502,7 +1991,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 </tr>
               </thead>
               <tbody>
-                {linhasFiltradas.map((linha) => {
+                {linhasFiltradas.map((linha, rowIdx) => {
                   const isSargento = /\bSGT\b/i.test(linha.postoGrad);
                   const isCabo = /\bCB\b/i.test(linha.postoGrad);
                   const idBgClass = linha.isOficial
@@ -1514,6 +2003,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                     : isCabo
                     ? 'bg-[#EAEAEA] text-slate-950'
                     : 'bg-[#15192d] text-slate-200';
+
+                  const DIAS_SEMANA_CURTO = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
                   return (
                     <tr key={linha.reBase} className="hover:brightness-110">
@@ -1557,9 +2048,24 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                         const codigo = linha.dias[dia] ?? '';
                         const manualKey = `${linha.reBase}_${dia}`;
                         const isManual = edicoesManuais[manualKey] !== undefined;
+                        const isAmareloEspecial = Boolean(linha.diasDestaqueAmarelo?.[dia]);
+                        const isAlertaAusencia = Boolean(linha.diasAlertaAusencia?.[dia]);
+                        const detalhesDia = linha.diasDetalhes?.[dia] || [];
+                        const diaSemana = DIAS_SEMANA_CURTO[new Date(ano, mes - 1, dia).getDay()];
+                        const dataCurta = `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${ano} (${diaSemana})`;
+                        const posVertical = rowIdx < 3 ? 'top-full mt-1.5' : 'bottom-full mb-1.5';
+                        const posHorizontal =
+                          dia <= 6
+                            ? 'left-0'
+                            : dia >= 24
+                            ? 'right-0'
+                            : 'left-1/2 -translate-x-1/2';
 
                         return (
-                          <td key={dia} className="border border-[#2e3559] p-0">
+                          <td
+                            key={dia}
+                            className="relative group hover:z-40 border border-[#2e3559] p-0"
+                          >
                             <select
                               aria-label={`${linha.nome} dia ${dia}`}
                               value={codigo}
@@ -1570,7 +2076,13 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                                   e.target.value as CodigoFrequencia
                                 )
                               }
-                              className={getCellStyleClasses(codigo, fds, isManual)}
+                              className={getCellStyleClasses(
+                                codigo,
+                                fds,
+                                isManual,
+                                isAmareloEspecial,
+                                isAlertaAusencia
+                              )}
                             >
                               {CODIGOS_DISPONIVEIS.map((opt) => (
                                 <option
@@ -1582,6 +2094,47 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                                 </option>
                               ))}
                             </select>
+
+                            <div
+                              className={`hidden group-hover:block group-focus-within:hidden pointer-events-none absolute ${posVertical} ${posHorizontal} z-50 w-72 max-w-[290px] rounded-md border border-[#3e4a7a] bg-[#0b1021]/95 px-2.5 py-2 text-left shadow-xl backdrop-blur-sm`}
+                            >
+                              <div className="flex items-center justify-between gap-2 border-b border-[#263056] pb-1 mb-1.5">
+                                <span className="font-bold text-slate-100 truncate">
+                                  {linha.nome} • {dataCurta}
+                                </span>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    isAlertaAusencia && codigo === ''
+                                      ? 'bg-red-500/25 text-red-200 border border-red-400/50'
+                                      : codigo === 'F'
+                                      ? 'bg-orange-500/25 text-orange-200 border border-orange-400/50'
+                                      : isAmareloEspecial
+                                      ? 'bg-yellow-400/25 text-yellow-200 border border-yellow-400/50'
+                                      : 'bg-slate-700/80 text-slate-100'
+                                  }`}
+                                >
+                                  {codigo === '' ? 'VAZIO' : codigo}
+                                </span>
+                              </div>
+                              {detalhesDia.length > 0 ? (
+                                <ul className="space-y-1 text-[10px] leading-snug text-slate-200 whitespace-normal">
+                                  {detalhesDia.map((det, idx) => (
+                                    <li key={idx} className="flex items-start gap-1.5">
+                                      <span className="text-[#ff7043] font-bold">•</span>
+                                      <span>{det}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[10px] text-slate-400 whitespace-normal">
+                                  {codigo === 'A'
+                                    ? 'Folga / Sem serviço previsto neste dia.'
+                                    : linha.isAdidoCprv
+                                    ? linha.observacao || 'Adido externo.'
+                                    : 'Sem observação registrada para este dia.'}
+                                </p>
+                              )}
+                            </div>
                           </td>
                         );
                       })}

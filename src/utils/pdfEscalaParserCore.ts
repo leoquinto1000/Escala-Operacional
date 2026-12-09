@@ -111,7 +111,7 @@ function extrairIntervaloHorario(texto: string): {
   duracaoHoras: number;
 } | null {
   const m = texto.match(
-    /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?/i
+    /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–|x|×)\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?/i
   );
   if (!m) return null;
   const h1 = parseInt(m[1], 10);
@@ -155,12 +155,22 @@ function extrairOpmCabecalho(itemsP1: PdfTextItem[], yMax: number): string {
   }
 
   for (const l of linhas) {
-    const txt = l.text;
-    if (/POL[IÍ]CIA MILITAR|ESCALA DE SERVI/i.test(txt)) continue;
-    if (/(BPRv|BPM|Cia|Pel|CPRv|CPChq|CPA|BAEP)/i.test(txt)) {
-      const limpo = txt
+    // Compacta palavras com letras espaçadas típicas de cabeçalhos ("4º B P R v - 1ª C I A/Rv")
+    const txtCompactado = l.text
+      .replace(/\bC\s+O\s+M\s+A\s+N\s+D\s+O\b/gi, 'COMANDO')
+      .replace(/\bD\s+E\b/gi, 'DE')
+      .replace(/\bP\s+O\s+L\s+I\s+C\s+I\s+A\s+M\s+E\s+N\s+T\s+O\b/gi, 'POLICIAMENTO')
+      .replace(/\bR\s+O\s+D\s+O\s+V\s+I\s+[ÁA]\s+R\s+I\s+O\b/gi, 'RODOVIÁRIO')
+      .replace(/\bB\s*P\s*R\s*v\b/gi, 'BPRv')
+      .replace(/\bC\s*I\s*A\b/gi, 'Cia')
+      .replace(/\bP\s*E\s*L\b/gi, 'Pel');
+    if (/POL[IÍ]CIA MILITAR|ESCALA\s+(?:DE\s+SERVI|ADMINISTRATIVA)/i.test(txtCompactado)) continue;
+    if (/(BPRv|BPM|Cia|Pel|CPRv|CPChq|CPA|BAEP)/i.test(txtCompactado)) {
+      const limpo = txtCompactado
+        .replace(/^COMANDO\s+DE\s+POLICIAMENTO\s+RODOVI[ÁA]RIO\s*[-–/]\s*/i, '')
         .replace(/^CPRv\s*[-/–]\s*/i, '')
-        .replace(/\s*[-–/]\s*/g, ' / ')
+        .replace(/\s*[-–]\s*/g, ' / ')
+        .replace(/\s*\/\s*(?!Rv\b)/gi, ' / ')
         .replace(/\s+/g, ' ')
         .trim();
       if (limpo.length >= 4) {
@@ -710,6 +720,8 @@ export function parseEscalaFromPages(params: {
   const adidosExternos: AdidoExternoPdf[] = [];
 
   let anoDocumento = ano;
+  let ehEscalaAdministrativa = false;
+  const indicesAlocacaoFallback = new Set<number>();
 
   // =========================================================================
   // PÁGINA 1 — GRADE OPERACIONAL (ADMINISTRAÇÃO, DIURNO E NOTURNO)
@@ -727,7 +739,9 @@ export function parseEscalaFromPages(params: {
     anoDocumento = inferirAnoDoDocumento(items, fileName, ano);
 
     for (const it of items) {
-      const m = it.str.match(/N[º°]?\s*(\d{2,4}\/\d{2,4}\/\d{2,4})/i);
+      const m = it.str.match(
+        /N[º°]?\s*(?:[0-9A-Za-zº°ª]+\s*[-–]\s*)?(\d{2,4}\/\d{2,4}\/\d{2,4})/i
+      );
       if (m) {
         numeroEscala = m[1];
         break;
@@ -797,6 +811,44 @@ export function parseEscalaFromPages(params: {
         : 78;
     const gridMinX = colCenters.length > 0 ? colCenters[0] - colSpacing * 0.52 : 170;
 
+    const textoTopoCabecalho = items
+      .filter((it) => it.y < yHeaderDatas)
+      .sort((a, b) => (Math.abs(a.y - b.y) <= 3 ? a.x - b.x : a.y - b.y))
+      .map((it) => it.str)
+      .join(' ');
+
+    const diurnoItem = items.find(
+      (it) =>
+        it.y > yHeaderDatas &&
+        it.x < gridMinX + 20 &&
+        /\bDIURNO\b/i.test(it.str)
+    );
+
+    const noturnoItem = items.find(
+      (it) =>
+        it.y > (diurnoItem?.y ?? yHeaderDatas) &&
+        it.x < gridMinX + 20 &&
+        /\bNOTURNO\b/i.test(it.str)
+    );
+
+    const temIndicadorAdmGrade = items.some(
+      (it) =>
+        it.x < gridMinX + 20 &&
+        it.y >= yHeaderDatas - 5 &&
+        (/\bAUX\.?\s*ADM/i.test(it.str) ||
+          /\bENCARREGADO\s+DA\s+ADM/i.test(it.str) ||
+          /\bCMT\s+CIA\b/i.test(it.str))
+    );
+
+    ehEscalaAdministrativa =
+      !diurnoItem &&
+      !noturnoItem &&
+      (/ESCALA\s+(?:DE\s+SERVI[CÇ]O\s+)?ADMINISTRATIVA|ESCALA\s+DA\s+ADMINISTRA/i.test(
+        textoTopoCabecalho
+      ) ||
+        /ESCALA[_\s-]*ADM\b/i.test(fileName) ||
+        temIndicadorAdmGrade);
+
     const yAdminHeader =
       items.find(
         (it) =>
@@ -805,33 +857,72 @@ export function parseEscalaFromPages(params: {
           it.str.toUpperCase().includes('ADMINISTRA')
       )?.y ?? yHeaderDatas + 10;
 
-    const yDiurno =
-      items.find(
-        (it) =>
-          it.y > yHeaderDatas &&
-          it.x < gridMinX + 20 &&
-          /\bDIURNO\b/i.test(it.str)
-      )?.y ?? yAdminHeader + 25;
-
-    const yNoturno =
-      items.find(
-        (it) =>
-          it.y > yDiurno &&
-          it.x < gridMinX + 20 &&
-          /\bNOTURNO\b/i.test(it.str)
-      )?.y ?? yDiurno + 180;
-
     const yFimGrade =
       items.find(
-        (it) => it.y > yDiurno && it.str.toUpperCase().includes('DIAGRAMA DE DISTRIBUI')
+        (it) =>
+          it.y > (diurnoItem?.y ?? yHeaderDatas + 20) &&
+          it.str.toUpperCase().includes('DIAGRAMA DE DISTRIBUI')
       )?.y ?? p1.height - 60;
 
+    const yDiurno = ehEscalaAdministrativa
+      ? yFimGrade
+      : (diurnoItem?.y ?? yAdminHeader + 25);
+
+    const yNoturno = ehEscalaAdministrativa
+      ? yFimGrade
+      : (noturnoItem?.y ?? yDiurno + 180);
+
     const yGridTop = Math.min(yAdminHeader - 3, yHeaderDatas + 5);
+
+    // Extrai eventuais horários impressos no cabeçalho de cada coluna (ex.: "SEGUNDA-FEIRA 07h00x18h00")
+    const horarioPorColuna: Array<{ texto: string; duracaoHoras: number } | null> =
+      colCenters.map(() => null);
+    for (let c = 0; c < colCenters.length; c++) {
+      const headerColItems = items
+        .filter(
+          (it) =>
+            it.y >= yHeaderDatas - 4 &&
+            it.y <= yHeaderDatas + 32 &&
+            it.cx >= gridMinX &&
+            Math.abs(it.cx - colCenters[c]) <= colSpacing * 0.55
+        )
+        .sort((a, b) => (Math.abs(a.y - b.y) <= 2.8 ? a.x - b.x : a.y - b.y));
+
+      const linhasHeaderCol: Array<{ y: number; text: string }> = [];
+      for (const it of headerColItems) {
+        const ultima = linhasHeaderCol[linhasHeaderCol.length - 1];
+        if (ultima && Math.abs(ultima.y - it.y) <= 2.8) {
+          ultima.text = `${ultima.text} ${it.str}`.replace(/\s+/g, ' ').trim();
+        } else {
+          linhasHeaderCol.push({ y: it.y, text: it.str });
+        }
+      }
+
+      for (const lh of linhasHeaderCol) {
+        if (PM_REGEX_LINE.test(lh.text) || PM_NO_RE_LINE.test(lh.text)) continue;
+        const parsedHor = extrairIntervaloHorario(lh.text);
+        if (parsedHor) {
+          horarioPorColuna[c] = {
+            texto: parsedHor.textoOriginal,
+            duracaoHoras: parsedHor.duracaoHoras,
+          };
+          break;
+        }
+        if (/\bmeio\s+expediente\b/i.test(lh.text)) {
+          horarioPorColuna[c] = {
+            texto: 'MEIO EXPEDIENTE (<8h)',
+            duracaoHoras: 4,
+          };
+          break;
+        }
+      }
+    }
 
     const horariosLabels: Array<{ y: number; texto: string; duracaoHoras: number }> = [];
     for (const it of items) {
       if (it.y < yHeaderDatas || it.y >= yFimGrade) continue;
-      if (it.x >= gridMinX && it.y >= yDiurno) continue;
+      if (ehEscalaAdministrativa && it.x >= gridMinX) continue;
+      if (!ehEscalaAdministrativa && it.x >= gridMinX && it.y >= yDiurno) continue;
       const parsedHor = extrairIntervaloHorario(it.str);
       if (parsedHor) {
         horariosLabels.push({
@@ -849,7 +940,7 @@ export function parseEscalaFromPages(params: {
           it.x < gridMinX &&
           it.y >= yGridTop &&
           it.y < yFimGrade &&
-          !/^(Horário|EQUIPES)/i.test(it.str) &&
+          !/^(Horário|EQUIPES|FUN[ÇC][ÃA]O)/i.test(it.str) &&
           !extrairIntervaloHorario(it.str)
       )
       .sort((a, b) => a.y - b.y);
@@ -857,14 +948,17 @@ export function parseEscalaFromPages(params: {
     const encontrarPostoEHorario = (
       y: number,
       turno: 'ADMINISTRACAO' | 'DIURNO' | 'NOTURNO',
-      textoCelula: string
+      textoCelula: string,
+      colIdx: number
     ) => {
       const horarioInline = extrairIntervaloHorario(textoCelula);
 
       let postoNome = 'ADMINISTRAÇÃO';
-      if (turno !== 'ADMINISTRACAO') {
+      if (turno !== 'ADMINISTRACAO' || ehEscalaAdministrativa) {
         const candidatosPosto = postosLabels.filter((lbl) =>
-          turno === 'DIURNO'
+          ehEscalaAdministrativa
+            ? lbl.y >= yHeaderDatas + 15 && lbl.y < yFimGrade
+            : turno === 'DIURNO'
             ? lbl.y >= yDiurno && lbl.y < yNoturno
             : lbl.y >= yNoturno && lbl.y < yFimGrade
         );
@@ -877,7 +971,11 @@ export function parseEscalaFromPages(params: {
             melhorPosto = c;
           }
         }
-        postoNome = melhorPosto ? melhorPosto.str.replace(/[*]+/g, '').trim() : 'OPERACIONAL';
+        postoNome = melhorPosto
+          ? melhorPosto.str.replace(/[*]+/g, '').trim()
+          : ehEscalaAdministrativa
+          ? 'ADMINISTRAÇÃO'
+          : 'OPERACIONAL';
       }
 
       if (horarioInline) {
@@ -885,6 +983,16 @@ export function parseEscalaFromPages(params: {
           posto: postoNome,
           horario: horarioInline.textoOriginal,
           codigoCalculado: calcularCodigoPorHoras(horarioInline.duracaoHoras),
+          usouFallbackPadrao: false,
+        };
+      }
+
+      if (/\bmeio\s+expediente\b/i.test(textoCelula)) {
+        return {
+          posto: postoNome,
+          horario: 'MEIO EXPEDIENTE (<8h)',
+          codigoCalculado: 0 as const,
+          usouFallbackPadrao: false,
         };
       }
 
@@ -910,6 +1018,17 @@ export function parseEscalaFromPages(params: {
           posto: postoNome,
           horario: melhorHor.texto,
           codigoCalculado: calcularCodigoPorHoras(melhorHor.duracaoHoras),
+          usouFallbackPadrao: false,
+        };
+      }
+
+      const horCol = horarioPorColuna[colIdx];
+      if (horCol) {
+        return {
+          posto: postoNome,
+          horario: horCol.texto,
+          codigoCalculado: calcularCodigoPorHoras(horCol.duracaoHoras),
+          usouFallbackPadrao: false,
         };
       }
 
@@ -924,6 +1043,7 @@ export function parseEscalaFromPages(params: {
         posto: postoNome,
         horario: horarioPadrao,
         codigoCalculado: calcularCodigoPorHoras(durPadrao),
+        usouFallbackPadrao: true,
       };
     };
 
@@ -1008,13 +1128,15 @@ export function parseEscalaFromPages(params: {
         const turno: 'ADMINISTRACAO' | 'DIURNO' | 'NOTURNO' =
           linha.y < yDiurno ? 'ADMINISTRACAO' : linha.y < yNoturno ? 'DIURNO' : 'NOTURNO';
 
-        const { posto, horario, codigoCalculado } = encontrarPostoEHorario(
+        const { posto, horario, codigoCalculado, usouFallbackPadrao } = encontrarPostoEHorario(
           linha.y,
           turno,
-          linha.text
+          linha.text,
+          colIdx
         );
 
         for (const pm of policiaisNaLinha) {
+          const idxAloc = alocacoesPagina1.length;
           alocacoesPagina1.push({
             postoGrad: pm.postoGrad,
             re: pm.re,
@@ -1025,6 +1147,9 @@ export function parseEscalaFromPages(params: {
             horario,
             codigoCalculado,
           });
+          if (usouFallbackPadrao) {
+            indicesAlocacaoFallback.add(idxAloc);
+          }
         }
       }
     }
@@ -1453,13 +1578,15 @@ export function parseEscalaFromPages(params: {
           }
 
           const ehDiariaDiligencia = norm.includes('diaria') || norm.includes('diligencia');
-          const codigoSugerido: 0 | 1 | 2 | 3 = ehDiariaDiligencia
-            ? 0
-            : horarioObs
-            ? calcularCodigoPorHoras(horarioObs.duracaoHoras)
-            : norm.includes('enem')
-            ? 2
-            : 1;
+          const ehMeioExpedienteSemHorario = !horarioObs && /\bmeio\s+expediente\b/.test(norm);
+          const codigoSugerido: 0 | 1 | 2 | 3 =
+            ehDiariaDiligencia || ehMeioExpedienteSemHorario
+              ? 0
+              : horarioObs
+              ? calcularCodigoPorHoras(horarioObs.duracaoHoras)
+              : norm.includes('enem')
+              ? 2
+              : 1;
           let obsResumo = 'MISSÃO EXTRA';
           if (ehDiariaDiligencia && norm.includes('camara tematica')) {
             obsResumo = 'DIÁRIA DILIGÊNCIA CAMARA TEMATICA';
@@ -1508,6 +1635,28 @@ export function parseEscalaFromPages(params: {
             observacao: obsResumo,
           });
         }
+      }
+    }
+
+    // Em Escala Administrativa, se alguma alocação da Página 1 usou fallback padrão (sem horário no cabeçalho/célula),
+    // aproveita eventual observação geral do tipo "Todo efetivo cumpre escala de serviço das XXh às YYh".
+    if (ehEscalaAdministrativa && indicesAlocacaoFallback.size > 0) {
+      for (const obs of observacoes) {
+        const normObs = obs.texto
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (!/\btodo\s+(?:o\s+)?efetivo\b/.test(normObs)) continue;
+        const horGlobal = extrairIntervaloHorario(obs.texto);
+        if (!horGlobal) continue;
+        const codGlobal = calcularCodigoPorHoras(horGlobal.duracaoHoras);
+        for (const idx of indicesAlocacaoFallback) {
+          if (alocacoesPagina1[idx]) {
+            alocacoesPagina1[idx].horario = horGlobal.textoOriginal;
+            alocacoesPagina1[idx].codigoCalculado = codGlobal;
+          }
+        }
+        break;
       }
     }
   }

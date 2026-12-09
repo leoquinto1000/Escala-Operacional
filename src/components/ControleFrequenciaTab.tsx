@@ -26,6 +26,7 @@ import {
 import {
   CodigoFrequencia,
   DiariaSipaRegistro,
+  FolgaAdmItem,
   LancamentoExtraManual,
   LinhaFrequenciaMensal,
   OrdemServicoItem,
@@ -61,6 +62,8 @@ import { extrairSipaNoNavegador } from '../utils/sipaDiariaBrowserParser';
 import { mesclarRegistrosSipa } from '../utils/sipaDiariaParserCore';
 import { extrairOrdemServicoPdfNoNavegador } from '../utils/ordemServicoBrowserParser';
 import { avaliarItensOsContraPrevia } from '../utils/ordemServicoParserCore';
+import { extrairFolgaAdmPdfNoNavegador } from '../utils/folgaAdmBrowserParser';
+import { avaliarFolgasAdmContraPrevia, mesclarFolgasAdm } from '../utils/folgaAdmParserCore';
 import { DocumentosComplementaresPanel } from './DocumentosComplementaresPanel';
 
 const STORAGE_KEY_ASSINATURAS = 'bprv_frequencia_assinaturas_v1';
@@ -70,6 +73,9 @@ const STORAGE_KEY_OS_ITENS = 'bprv_frequencia_os_itens_v1';
 const STORAGE_KEY_OS_DECISOES = 'bprv_frequencia_os_decisoes_v1';
 const STORAGE_KEY_OS_OVERRIDES = 'bprv_frequencia_os_overrides_v1';
 const STORAGE_KEY_OS_DIAS_OVERRIDES = 'bprv_frequencia_os_dias_overrides_v1';
+const STORAGE_KEY_FOLGAS_ITENS = 'bprv_frequencia_folgas_adm_itens_v1';
+const STORAGE_KEY_FOLGAS_DECISOES = 'bprv_frequencia_folgas_adm_decisoes_v1';
+const STORAGE_KEY_FOLGAS_OVERRIDES = 'bprv_frequencia_folgas_adm_overrides_v1';
 
 const OPCOES_TIPO_EXTRA: Array<{ value: TipoLancamentoExtra; label: string }> = [
   { value: 'DIARIA_DILIGENCIA', label: '0 — Diária Diligência (aplica 0 na célula e grava na Observação)' },
@@ -192,6 +198,39 @@ function carregarDiasOverridesOsSalvos(): Record<string, number> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function carregarItensFolgasSalvos(): FolgaAdmItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FOLGAS_ITENS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FolgaAdmItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function carregarDecisoesFolgasSalvas(): Record<string, StatusAprovacaoOS> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FOLGAS_DECISOES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StatusAprovacaoOS>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function carregarOverridesFolgasSalvos(): Record<string, CodigoFrequencia> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FOLGAS_OVERRIDES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CodigoFrequencia>) : {};
   } catch {
     return {};
   }
@@ -345,7 +384,14 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [diasOverrideOS, setDiasOverrideOS] =
     useState<Record<string, number>>(carregarDiasOverridesOsSalvos);
   const [carregandoOS, setCarregandoOS] = useState(false);
-  const [filtroRapidoPrevia, setFiltroRapidoPrevia] = useState<'todos' | 'dd' | 'os' | 'alerta'>('todos');
+  const [itensFolgasAdm, setItensFolgasAdm] =
+    useState<FolgaAdmItem[]>(carregarItensFolgasSalvos);
+  const [decisoesFolgasAdm, setDecisoesFolgasAdm] =
+    useState<Record<string, StatusAprovacaoOS>>(carregarDecisoesFolgasSalvas);
+  const [codigosOverrideFolgasAdm, setCodigosOverrideFolgasAdm] =
+    useState<Record<string, CodigoFrequencia>>(carregarOverridesFolgasSalvos);
+  const [carregandoFolgasAdm, setCarregandoFolgasAdm] = useState(false);
+  const [filtroRapidoPrevia, setFiltroRapidoPrevia] = useState<'todos' | 'dd' | 'os' | 'folga' | 'alerta'>('todos');
   const [focoPoliciaisPrevia, setFocoPoliciaisPrevia] = useState<{ reBases: string[]; label: string } | null>(null);
 
   // Estado do formulário de Lançamento Extra (Fora da Escala PDF)
@@ -512,6 +558,34 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     return lista;
   }, [avaliacoesOS, mes, ano]);
 
+  const avaliacoesFolgasAdm = useMemo(
+    () =>
+      avaliarFolgasAdmContraPrevia({
+        itens: itensFolgasAdm,
+        linhasPreviaBase: consolidadoPreOs.linhas,
+        decisoes: decisoesFolgasAdm,
+        mes,
+        ano,
+        codigosOverride: codigosOverrideFolgasAdm,
+      }),
+    [
+      itensFolgasAdm,
+      consolidadoPreOs.linhas,
+      decisoesFolgasAdm,
+      mes,
+      ano,
+      codigosOverrideFolgasAdm,
+    ]
+  );
+
+  const alteracoesFolgasAprovadas = useMemo(
+    () =>
+      avaliacoesFolgasAdm
+        .filter((av) => av.classificacao === 'IMPACTO_PREVIA' && av.status === 'aprovada' && av.alteracao)
+        .map((av) => av.alteracao!),
+    [avaliacoesFolgasAdm]
+  );
+
   const consolidado = useMemo(
     () =>
       consolidarFrequenciaMensal({
@@ -526,6 +600,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         observacoesManuais,
         lancamentosExtras,
         diariasSipa,
+        alteracoesFolgasAprovadas,
         alteracoesOsAprovadas,
         detalhesOsInformativos,
       }),
@@ -541,6 +616,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       observacoesManuais,
       lancamentosExtras,
       diariasSipa,
+      alteracoesFolgasAprovadas,
       alteracoesOsAprovadas,
       detalhesOsInformativos,
     ]
@@ -581,6 +657,30 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const salvarDiasOverridesOsStorage = (mapa: Record<string, number>) => {
     try {
       localStorage.setItem(STORAGE_KEY_OS_DIAS_OVERRIDES, JSON.stringify(mapa));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarItensFolgasStorage = (lista: FolgaAdmItem[]) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_FOLGAS_ITENS, JSON.stringify(lista));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarDecisoesFolgasStorage = (mapa: Record<string, StatusAprovacaoOS>) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_FOLGAS_DECISOES, JSON.stringify(mapa));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarOverridesFolgasStorage = (mapa: Record<string, CodigoFrequencia>) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_FOLGAS_OVERRIDES, JSON.stringify(mapa));
     } catch {
       // ignore storage quota errors
     }
@@ -954,6 +1054,180 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     onNotificar('Fila de Ordens de Serviço limpa.');
   };
 
+  const handleImportarFolgasAdm = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setCarregandoFolgasAdm(true);
+    try {
+      const todosNovos: FolgaAdmItem[] = [];
+      let arquivosLidos = 0;
+
+      for (const file of Array.from(files)) {
+        const res = await extrairFolgaAdmPdfNoNavegador({ file, ano });
+        todosNovos.push(...res.itens);
+        arquivosLidos++;
+      }
+
+      if (todosNovos.length === 0) {
+        onNotificar(
+          'Nenhuma folga reconhecida nos PDFs enviados. Verifique se o documento é uma Escala de Folga Semanal da Administração.',
+          'aviso'
+        );
+        return;
+      }
+
+      const arquivosReimportados = new Set(todosNovos.map((it) => it.arquivoOrigem));
+      const baseSemReimportados = itensFolgasAdm.filter(
+        (it) => !arquivosReimportados.has(it.arquivoOrigem)
+      );
+      const { itens: listaFinal, adicionados } = mesclarFolgasAdm(baseSemReimportados, todosNovos);
+      setItensFolgasAdm(listaFinal);
+      salvarItensFolgasStorage(listaFinal);
+
+      onNotificar(
+        `${arquivosLidos} Escala(s) de Folga ADM lida(s): ${adicionados} registro(s) carregado(s) para conferência e aprovação.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao ler PDF de Escala de Folga ADM.';
+      onNotificar(msg, 'erro');
+    } finally {
+      setCarregandoFolgasAdm(false);
+    }
+  };
+
+  const handleAdicionarFolgaAdmManual = (
+    item: FolgaAdmItem,
+    aprovarImediatamente: boolean
+  ) => {
+    const { itens: listaFinal } = mesclarFolgasAdm(itensFolgasAdm, [item]);
+    setItensFolgasAdm(listaFinal);
+    salvarItensFolgasStorage(listaFinal);
+    if (aprovarImediatamente) {
+      setDecisoesFolgasAdm((prev) => {
+        const next: Record<string, StatusAprovacaoOS> = { ...prev, [item.id]: 'aprovada' };
+        salvarDecisoesFolgasStorage(next);
+        return next;
+      });
+      const p = parseIsoDate(item.dataIso);
+      if (p && p.mes === mes && p.ano === ano) {
+        setEdicoesManuais((prev) => {
+          const next = { ...prev };
+          delete next[`${item.reBase}_${p.dia}`];
+          return next;
+        });
+        limparObsManuaisParaRes([item.reBase]);
+      }
+    }
+    onNotificar(`Folga ADM de ${item.postoGrad} ${item.nome} inserida e aplicada na Prévia.`);
+  };
+
+  const handleAlterarCodigoOverrideFolgaAdm = (
+    chaveOverride: string,
+    codigo: CodigoFrequencia | undefined
+  ) => {
+    setCodigosOverrideFolgasAdm((prev) => {
+      const next = { ...prev };
+      if (codigo === undefined) {
+        delete next[chaveOverride];
+      } else {
+        next[chaveOverride] = codigo;
+      }
+      salvarOverridesFolgasStorage(next);
+      return next;
+    });
+  };
+
+  const handleDecidirFolgaAdm = (itemId: string, decisao: StatusAprovacaoOS) => {
+    setDecisoesFolgasAdm((prev) => {
+      const next = { ...prev, [itemId]: decisao };
+      salvarDecisoesFolgasStorage(next);
+      return next;
+    });
+
+    const av = avaliacoesFolgasAdm.find((a) => a.item.id === itemId);
+    if (av && av.policialCasado) {
+      if (decisao === 'aprovada') {
+        setEdicoesManuais((prev) => {
+          const next = { ...prev };
+          delete next[`${av.policialCasado!.reBase}_${av.dia}`];
+          return next;
+        });
+      }
+      limparObsManuaisParaRes([av.policialCasado.reBase]);
+    }
+
+    if (decisao === 'aprovada') {
+      onNotificar('Folga ADM aprovada e aplicada na prévia.');
+    } else if (decisao === 'recusada') {
+      onNotificar('Folga ADM recusada.');
+    } else {
+      onNotificar('Decisão da Folga ADM revertida para pendente.');
+    }
+  };
+
+  const handleAprovarTodasPendentesFolgasAdm = () => {
+    const pendentes = avaliacoesFolgasAdm.filter(
+      (av) => av.classificacao === 'IMPACTO_PREVIA' && av.status === 'pendente'
+    );
+    if (pendentes.length === 0) return;
+
+    setDecisoesFolgasAdm((prev) => {
+      const next = { ...prev };
+      for (const av of pendentes) {
+        next[av.item.id] = 'aprovada';
+      }
+      salvarDecisoesFolgasStorage(next);
+      return next;
+    });
+
+    const resAfetados = new Set<string>();
+    setEdicoesManuais((prev) => {
+      const next = { ...prev };
+      for (const av of pendentes) {
+        if (av.policialCasado) {
+          delete next[`${av.policialCasado.reBase}_${av.dia}`];
+          resAfetados.add(av.policialCasado.reBase);
+        }
+      }
+      return next;
+    });
+    if (resAfetados.size > 0) limparObsManuaisParaRes(resAfetados);
+
+    onNotificar(`${pendentes.length} folga(s) ADM aprovada(s) e aplicada(s) na prévia.`);
+  };
+
+  const handleRemoverArquivoFolgasAdm = (arquivoNome: string) => {
+    const removidosIds = new Set<string>(
+      itensFolgasAdm.filter((it) => it.arquivoOrigem === arquivoNome).map((it) => it.id)
+    );
+    const proximosItens = itensFolgasAdm.filter((it) => it.arquivoOrigem !== arquivoNome);
+    setItensFolgasAdm(proximosItens);
+    salvarItensFolgasStorage(proximosItens);
+
+    setDecisoesFolgasAdm((prev) => {
+      const next = { ...prev };
+      for (const id of removidosIds) delete next[id];
+      salvarDecisoesFolgasStorage(next);
+      return next;
+    });
+    setCodigosOverrideFolgasAdm((prev) => {
+      const next = { ...prev };
+      for (const id of removidosIds) delete next[`${id}_codigo`];
+      salvarOverridesFolgasStorage(next);
+      return next;
+    });
+    onNotificar(`Escala de Folga "${arquivoNome}" removida.`);
+  };
+
+  const handleLimparFolgasAdm = () => {
+    setItensFolgasAdm([]);
+    setDecisoesFolgasAdm({});
+    setCodigosOverrideFolgasAdm({});
+    salvarItensFolgasStorage([]);
+    salvarDecisoesFolgasStorage({});
+    salvarOverridesFolgasStorage({});
+    onNotificar('Fila de Folgas ADM limpa.');
+  };
+
   const handleFocarPoliciaisNaPrevia = (reBases: string[], label: string) => {
     if (reBases.length === 0) return;
     setFocoPoliciaisPrevia({ reBases, label });
@@ -1123,17 +1397,19 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const contadoresPrevia = useMemo(() => {
     let comDd = 0;
     let comOs = 0;
+    let comFolga = 0;
     let comAlerta = 0;
     for (const l of consolidado.linhas) {
       const origens = Object.values(l.diasOrigem || {});
       if (origens.includes('SIPA')) comDd++;
       if (origens.includes('OS')) comOs++;
+      if (origens.includes('FOLGA')) comFolga++;
       const temAlerta = Object.entries(l.diasAlertaAusencia || {}).some(
         ([d, ativo]) => ativo && (l.dias[Number(d)] ?? '') === ''
       );
       if (temAlerta) comAlerta++;
     }
-    return { comDd, comOs, comAlerta };
+    return { comDd, comOs, comFolga, comAlerta };
   }, [consolidado.linhas]);
 
   const linhasFiltradas = useMemo(() => {
@@ -1146,6 +1422,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       base = base.filter((l) => Object.values(l.diasOrigem || {}).includes('SIPA'));
     } else if (filtroRapidoPrevia === 'os') {
       base = base.filter((l) => Object.values(l.diasOrigem || {}).includes('OS'));
+    } else if (filtroRapidoPrevia === 'folga') {
+      base = base.filter((l) => Object.values(l.diasOrigem || {}).includes('FOLGA'));
     } else if (filtroRapidoPrevia === 'alerta') {
       base = base.filter((l) =>
         Object.entries(l.diasAlertaAusencia || {}).some(
@@ -1496,6 +1774,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       base += 'ring-2 ring-inset ring-sky-400 ';
     } else if (origem === 'OS') {
       base += 'ring-2 ring-inset ring-emerald-400 ';
+    } else if (origem === 'FOLGA') {
+      base += 'ring-2 ring-inset ring-purple-400 ';
     } else if (isManual) {
       base += 'ring-1 ring-inset ring-amber-400 ';
     }
@@ -1997,6 +2277,17 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         onAprovarTodasPendentesOS={handleAprovarTodasPendentesOS}
         onRemoverArquivoOS={handleRemoverArquivoOS}
         onLimparOS={handleLimparOS}
+        itensFolgasAdm={itensFolgasAdm}
+        avaliacoesFolgasAdm={avaliacoesFolgasAdm}
+        carregandoFolgasAdm={carregandoFolgasAdm}
+        codigosOverrideFolgasAdm={codigosOverrideFolgasAdm}
+        onAlterarCodigoOverrideFolgaAdm={handleAlterarCodigoOverrideFolgaAdm}
+        onImportarFolgasAdm={handleImportarFolgasAdm}
+        onAdicionarFolgaAdmManual={handleAdicionarFolgaAdmManual}
+        onDecidirFolgaAdm={handleDecidirFolgaAdm}
+        onAprovarTodasPendentesFolgasAdm={handleAprovarTodasPendentesFolgasAdm}
+        onRemoverArquivoFolgasAdm={handleRemoverArquivoFolgasAdm}
+        onLimparFolgasAdm={handleLimparFolgasAdm}
         onFocarPoliciaisNaPrevia={handleFocarPoliciaisNaPrevia}
       />
 
@@ -2665,6 +2956,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                     { id: 'todos', label: `Todos (${consolidado.linhas.length})`, cor: 'bg-[#222744] text-white' },
                     { id: 'dd', label: `Com DD (${contadoresPrevia.comDd})`, cor: 'bg-sky-600 text-white' },
                     { id: 'os', label: `Com OS (${contadoresPrevia.comOs})`, cor: 'bg-emerald-600 text-white' },
+                    { id: 'folga', label: `Com Folga (${contadoresPrevia.comFolga})`, cor: 'bg-purple-600 text-white' },
                     { id: 'alerta', label: `Alertas (${contadoresPrevia.comAlerta})`, cor: 'bg-rose-600 text-white' },
                   ] as const
                 ).map((chip) => {
@@ -2705,7 +2997,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Legenda de Cores Oficiais + Marcadores DD/OS */}
+            {/* Legenda de Cores Oficiais + Marcadores DD/OS/Folga */}
             <div className="hidden 2xl:flex items-center gap-2 text-[10px] text-slate-300 mr-1">
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#CCCCFF] inline-block" /> Sáb/Dom
@@ -2724,6 +3016,9 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
               </span>
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs border-2 border-emerald-400 inline-block" /> OS Aprov.
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-xs border-2 border-purple-400 inline-block" /> Folga ADM
               </span>
             </div>
 

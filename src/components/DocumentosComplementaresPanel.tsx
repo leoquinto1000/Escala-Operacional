@@ -4,12 +4,14 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Building2,
+  CalendarOff,
   Check,
   CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Clock,
   Eye,
   FileSpreadsheet,
   FileText,
@@ -22,13 +24,16 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AvaliacaoFolgaAdm,
   AvaliacaoItemOS,
   CodigoFrequencia,
   DiariaSipaRegistro,
+  FolgaAdmItem,
   LinhaFrequenciaMensal,
   OrdemServicoItem,
   OrdemServicoTipoEvento,
   StatusAprovacaoOS,
+  TipoFolgaAdm,
 } from '../types/frequencia';
 import {
   chaveReSemZeros,
@@ -67,6 +72,20 @@ interface DocumentosComplementaresPanelProps {
   onAprovarTodasPendentesOS: () => void;
   onRemoverArquivoOS: (arquivoNome: string) => void;
   onLimparOS: () => void;
+  itensFolgasAdm: FolgaAdmItem[];
+  avaliacoesFolgasAdm: AvaliacaoFolgaAdm[];
+  carregandoFolgasAdm: boolean;
+  codigosOverrideFolgasAdm: Record<string, CodigoFrequencia>;
+  onAlterarCodigoOverrideFolgaAdm: (
+    chaveOverride: string,
+    codigo: CodigoFrequencia | undefined
+  ) => void;
+  onImportarFolgasAdm: (files: FileList | null) => void;
+  onAdicionarFolgaAdmManual: (item: FolgaAdmItem, aprovarImediatamente: boolean) => void;
+  onDecidirFolgaAdm: (itemId: string, decisao: StatusAprovacaoOS) => void;
+  onAprovarTodasPendentesFolgasAdm: () => void;
+  onRemoverArquivoFolgasAdm: (arquivoNome: string) => void;
+  onLimparFolgasAdm: () => void;
   onFocarPoliciaisNaPrevia: (reBases: string[], label: string) => void;
 }
 
@@ -107,8 +126,9 @@ function formatarDelta(n: number): string {
   return String(n);
 }
 
-type AbaDocumentos = 'dd' | 'os';
+type AbaDocumentos = 'dd' | 'os' | 'folgas';
 type FiltroStatusOS = 'todos' | 'trocas' | 'pendente' | 'aprovada' | 'conferencia' | 'recusada';
+type FiltroStatusFolga = 'todos' | 'integral' | 'meio' | 'pendente' | 'aprovada' | 'recusada';
 
 export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPanelProps> = ({
   mes,
@@ -133,16 +153,30 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
   onAprovarTodasPendentesOS,
   onRemoverArquivoOS,
   onLimparOS,
+  itensFolgasAdm,
+  avaliacoesFolgasAdm,
+  carregandoFolgasAdm,
+  codigosOverrideFolgasAdm,
+  onAlterarCodigoOverrideFolgaAdm,
+  onImportarFolgasAdm,
+  onAdicionarFolgaAdmManual,
+  onDecidirFolgaAdm,
+  onAprovarTodasPendentesFolgasAdm,
+  onRemoverArquivoFolgasAdm,
+  onLimparFolgasAdm,
   onFocarPoliciaisNaPrevia,
 }) => {
   const inputSipaRef = useRef<HTMLInputElement | null>(null);
   const inputOsRef = useRef<HTMLInputElement | null>(null);
+  const inputFolgasRef = useRef<HTMLInputElement | null>(null);
 
   const [aberto, setAberto] = useState(true);
   const [abaAtiva, setAbaAtiva] = useState<AbaDocumentos>('os');
   const [buscaDD, setBuscaDD] = useState('');
   const [buscaOS, setBuscaOS] = useState('');
   const [filtroStatusOS, setFiltroStatusOS] = useState<FiltroStatusOS>('todos');
+  const [buscaFolgas, setBuscaFolgas] = useState('');
+  const [filtroStatusFolga, setFiltroStatusFolga] = useState<FiltroStatusFolga>('todos');
 
   // Formulário rápido: Inserir DD manual (somente policiais da prévia editável)
   const [formDdAberto, setFormDdAberto] = useState(false);
@@ -166,6 +200,16 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
   const [osQtdDiasManual, setOsQtdDiasManual] = useState(1);
   const [osCodigoManual, setOsCodigoManual] = useState<CodigoFrequencia>('2');
   const [osObsManual, setOsObsManual] = useState('');
+
+  // Formulário rápido: Inserir Folga ADM manual (somente policiais da prévia editável)
+  const [formFolgaAberto, setFormFolgaAberto] = useState(false);
+  const [folgaPmReBase, setFolgaPmReBase] = useState('');
+  const [folgaDataIso, setFolgaDataIso] = useState(
+    () => `${ano}-${String(mes).padStart(2, '0')}-01`
+  );
+  const [folgaTipoManual, setFolgaTipoManual] = useState<TipoFolgaAdm>('INTEGRAL');
+  const [folgaHorarioManual, setFolgaHorarioManual] = useState('08h às 13h');
+  const [folgaMotivoManual, setFolgaMotivoManual] = useState('');
 
   const dataPadraoMes = `${ano}-${String(mes).padStart(2, '0')}-01`;
 
@@ -304,6 +348,81 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
     return Array.from(mapa.values());
   }, [itensOS, osDaPrevia.todas]);
 
+  // Folgas ADM: retorna somente policiais presentes na Prévia Editável no mês ativo
+  const folgasDaPrevia = useMemo(() => {
+    const naPrevia = avaliacoesFolgasAdm.filter((av) => av.classificacao === 'IMPACTO_PREVIA');
+    const ordemStatus = (s: StatusAprovacaoOS) =>
+      s === 'pendente' ? 0 : s === 'aprovada' ? 1 : 2;
+    naPrevia.sort(
+      (a, b) =>
+        ordemStatus(a.status) - ordemStatus(b.status) ||
+        a.item.dataIso.localeCompare(b.item.dataIso) ||
+        (a.policialCasado?.label || a.item.nome).localeCompare(
+          b.policialCasado?.label || b.item.nome,
+          'pt-BR'
+        )
+    );
+    const pendentes = naPrevia.filter((a) => a.status === 'pendente').length;
+    const aprovadas = naPrevia.filter((a) => a.status === 'aprovada').length;
+    const recusadas = naPrevia.filter((a) => a.status === 'recusada').length;
+    const integrais = naPrevia.filter((a) => a.item.tipo === 'INTEGRAL').length;
+    const meioExp = naPrevia.filter((a) => a.item.tipo === 'MEIO_EXPEDIENTE').length;
+    const foraPrevia = avaliacoesFolgasAdm.filter(
+      (av) => av.classificacao === 'FORA_DA_PREVIA'
+    ).length;
+    const foraMes = avaliacoesFolgasAdm.filter((av) => av.classificacao === 'FORA_DO_MES').length;
+    return {
+      todas: naPrevia,
+      pendentes,
+      aprovadas,
+      recusadas,
+      integrais,
+      meioExp,
+      foraPrevia,
+      foraMes,
+    };
+  }, [avaliacoesFolgasAdm]);
+
+  const folgasFiltradas = useMemo(() => {
+    const q = buscaFolgas.trim().toLowerCase();
+    return folgasDaPrevia.todas.filter((av) => {
+      if (filtroStatusFolga === 'integral' && av.item.tipo !== 'INTEGRAL') return false;
+      if (filtroStatusFolga === 'meio' && av.item.tipo !== 'MEIO_EXPEDIENTE') return false;
+      if (filtroStatusFolga === 'pendente' && av.status !== 'pendente') return false;
+      if (filtroStatusFolga === 'aprovada' && av.status !== 'aprovada') return false;
+      if (filtroStatusFolga === 'recusada' && av.status !== 'recusada') return false;
+      if (!q) return true;
+      return (
+        (av.policialCasado?.label || '').toLowerCase().includes(q) ||
+        av.item.nome.toLowerCase().includes(q) ||
+        av.item.re.toLowerCase().includes(q) ||
+        av.item.secao.toLowerCase().includes(q) ||
+        av.item.numeroEscala.toLowerCase().includes(q) ||
+        (av.item.motivoExtra || '').toLowerCase().includes(q) ||
+        formatarDataBr(av.item.dataIso).includes(q)
+      );
+    });
+  }, [folgasDaPrevia.todas, filtroStatusFolga, buscaFolgas]);
+
+  const arquivosFolgasAgrupados = useMemo(() => {
+    const mapa = new Map<string, { nome: string; numeroEscala: string; itensNaPrevia: number }>();
+    const idsNaPrevia = new Set(folgasDaPrevia.todas.map((a) => a.item.id));
+    for (const it of itensFolgasAdm) {
+      const atual = mapa.get(it.arquivoOrigem);
+      const contaAqui = idsNaPrevia.has(it.id) ? 1 : 0;
+      if (atual) {
+        atual.itensNaPrevia += contaAqui;
+      } else {
+        mapa.set(it.arquivoOrigem, {
+          nome: it.arquivoOrigem,
+          numeroEscala: it.numeroEscala || it.arquivoOrigem,
+          itensNaPrevia: contaAqui,
+        });
+      }
+    }
+    return Array.from(mapa.values());
+  }, [itensFolgasAdm, folgasDaPrevia.todas]);
+
   const handleSubmitDdRapida = (e: React.FormEvent) => {
     e.preventDefault();
     const linha = efetivoPorReBase.get(ddPmReBase);
@@ -409,8 +528,46 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
     setFormOsAberto(false);
   };
 
+  const handleSubmitFolgaRapida = (e: React.FormEvent) => {
+    e.preventDefault();
+    const linha = efetivoPorReBase.get(folgaPmReBase);
+    const dataUsada = folgaDataIso || dataPadraoMes;
+    if (!linha || !dataUsada) return;
+
+    const uid = `folga_man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const horarioLimpo = folgaTipoManual === 'MEIO_EXPEDIENTE' ? folgaHorarioManual.trim() : undefined;
+    const motivoLimpo = folgaMotivoManual.trim() || undefined;
+    const codigoSugerido: CodigoFrequencia = folgaTipoManual === 'INTEGRAL' ? 'A' : '0';
+
+    const novoItem: FolgaAdmItem = {
+      id: uid,
+      numeroEscala: 'MANUAL',
+      arquivoOrigem: 'Folga ADM (Manual)',
+      secao: 'ADM',
+      dataIso: dataUsada,
+      postoGrad: linha.postoGrad,
+      re: linha.re,
+      reBase: linha.reBase,
+      nome: linha.nome,
+      tipo: folgaTipoManual,
+      horarioFolga: horarioLimpo,
+      motivoExtra: motivoLimpo,
+      textoOriginal: `${linha.postoGrad} ${linha.re} ${linha.nome} — ${
+        folgaTipoManual === 'INTEGRAL'
+          ? 'Integral'
+          : `Meio Expediente${horarioLimpo ? ` (${horarioLimpo})` : ''}`
+      }${motivoLimpo ? ` — ${motivoLimpo}` : ''}`,
+      codigoSugerido,
+    };
+
+    onAdicionarFolgaAdmManual(novoItem, true);
+    setFolgaMotivoManual('');
+    setFormFolgaAberto(false);
+  };
+
   const sipaGuardadasOutros = Math.max(0, diariasSipa.length - sipaDaPrevia.length);
   const osGuardadasOutros = Math.max(0, itensOS.length - osDaPrevia.todas.length);
+  const folgasGuardadasOutros = Math.max(0, itensFolgasAdm.length - folgasDaPrevia.todas.length);
 
   return (
     <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5">
@@ -469,13 +626,42 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                   : osDaPrevia.todas.length}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAbaAtiva('folgas');
+                setAberto(true);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded text-xs font-bold transition-colors cursor-pointer ${
+                abaAtiva === 'folgas'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <CalendarOff className="w-3.5 h-3.5" />
+              Folgas ADM
+              <span
+                className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                  abaAtiva === 'folgas'
+                    ? 'bg-purple-800/80 text-white'
+                    : folgasDaPrevia.pendentes > 0
+                      ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                      : 'bg-[#222744] text-slate-300'
+                }`}
+              >
+                {folgasDaPrevia.pendentes > 0
+                  ? `${folgasDaPrevia.pendentes} pend.`
+                  : folgasDaPrevia.todas.length}
+              </span>
+            </button>
           </div>
 
-          <span className="hidden lg:inline text-[11px] text-slate-400">
+          <span className="hidden xl:inline text-[11px] text-slate-400">
             Somente policiais da <strong className="text-slate-200">Prévia Editável</strong> ({MESES_ABREV[mes - 1]}/{ano})
-            {(sipaGuardadasOutros > 0 || osGuardadasOutros > 0) && (
+            {(sipaGuardadasOutros > 0 || osGuardadasOutros > 0 || folgasGuardadasOutros > 0) && (
               <span className="text-slate-500">
-                {' '}• demais pelotões preservados automaticamente
+                {' '}• demais registros preservados
               </span>
             )}
           </span>
@@ -543,9 +729,38 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
 
           <button
             type="button"
+            disabled={carregandoFolgasAdm}
+            onClick={() => {
+              setAbaAtiva('folgas');
+              setAberto(true);
+              inputFolgasRef.current?.click();
+            }}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold bg-[#222744] hover:bg-[#2e3559] text-purple-300 border border-purple-500/40 cursor-pointer disabled:opacity-50"
+          >
+            {carregandoFolgasAdm ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Upload className="w-3.5 h-3.5" />
+            )}
+            {carregandoFolgasAdm ? 'Lendo Folgas...' : 'Anexar Folgas ADM (.pdf)'}
+          </button>
+          <input
+            ref={inputFolgasRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              onImportarFolgasAdm(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
             onClick={() => setAberto((v) => !v)}
             className="p-1 rounded text-slate-400 hover:text-white hover:bg-[#222744] cursor-pointer"
-            title={aberto ? 'Recolher painel DD / OS' : 'Expandir painel DD / OS'}
+            title={aberto ? 'Recolher painel DD / OS / Folgas' : 'Expandir painel DD / OS / Folgas'}
           >
             {aberto ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
@@ -1424,6 +1639,462 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                         <p className="text-[10px] text-slate-400 leading-snug">
                           {av.item.textoOriginal}
                         </p>
+                        {av.avisos.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {av.avisos.map((aviso, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded px-1.5 py-0.5"
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                {aviso}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* ================================================================
+              ABA 3: ESCALAS DE FOLGA SEMANAL — ADMINISTRAÇÃO (INTEGRAL / MEIO EXP.)
+              ================================================================ */}
+          {abaAtiva === 'folgas' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'todos', label: `Todas (${folgasDaPrevia.todas.length})` },
+                      { id: 'integral', label: `Integral (${folgasDaPrevia.integrais})` },
+                      { id: 'meio', label: `Meio Exp. (${folgasDaPrevia.meioExp})` },
+                      { id: 'pendente', label: `Pendentes (${folgasDaPrevia.pendentes})` },
+                      { id: 'aprovada', label: `Aprovadas (${folgasDaPrevia.aprovadas})` },
+                      { id: 'recusada', label: `Recusadas (${folgasDaPrevia.recusadas})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setFiltroStatusFolga(f.id)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                        filtroStatusFolga === f.id
+                          ? f.id === 'integral'
+                            ? 'bg-purple-600 text-white'
+                            : f.id === 'meio'
+                              ? 'bg-indigo-600 text-white'
+                              : f.id === 'pendente'
+                                ? 'bg-amber-600 text-white'
+                                : f.id === 'aprovada'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-600 text-white'
+                          : 'bg-[#0f1322] text-slate-300 border border-[#252c4a] hover:bg-[#222744]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+
+                  <div className="relative ml-1">
+                    <Search className="w-3 h-3 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={buscaFolgas}
+                      onChange={(e) => setBuscaFolgas(e.target.value)}
+                      placeholder="Buscar policial, seção, data..."
+                      className="bg-[#0f1322] border border-[#2e3559] rounded pl-6 pr-2 py-0.5 text-xs text-white placeholder-slate-500 outline-none focus:border-purple-400 w-48"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={linhasPreviaBase.length === 0}
+                    onClick={() => {
+                      if (!folgaPmReBase && linhasPreviaBase.length > 0) {
+                        setFolgaPmReBase(linhasPreviaBase[0].reBase);
+                      }
+                      if (
+                        !folgaDataIso ||
+                        !folgaDataIso.startsWith(`${ano}-${String(mes).padStart(2, '0')}-`)
+                      ) {
+                        setFolgaDataIso(dataPadraoMes);
+                      }
+                      setFormFolgaAberto((v) => !v);
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold bg-[#222744] hover:bg-[#2e3559] text-purple-300 border border-purple-500/40 cursor-pointer disabled:opacity-40"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Inserir Folga ADM
+                  </button>
+
+                  {folgasDaPrevia.pendentes > 0 && (
+                    <button
+                      type="button"
+                      onClick={onAprovarTodasPendentesFolgasAdm}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white cursor-pointer"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      Aprovar pendentes ({folgasDaPrevia.pendentes})
+                    </button>
+                  )}
+
+                  {itensFolgasAdm.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onLimparFolgasAdm}
+                      className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-red-400 hover:bg-red-950/60 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Limpar Folgas
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="text-[11px] text-purple-200/90 bg-purple-950/25 border border-purple-500/25 rounded px-2.5 py-1 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Regra ADM: <strong className="text-purple-200">Integral</strong> → código{' '}
+                  <strong className="font-mono text-white">A</strong> (0 DA, 0 AA) •{' '}
+                  <strong className="text-indigo-200">Meio Expediente</strong> (&lt;8h trabalhadas) →
+                  código <strong className="font-mono text-white">0</strong> (0 DA, +1 AA). Você pode
+                  ajustar o código de qualquer linha antes ou depois de aprovar.
+                </span>
+                {(folgasDaPrevia.foraPrevia > 0 || folgasDaPrevia.foraMes > 0) && (
+                  <span className="text-[10px] text-slate-400">
+                    Ocultos automaticamente:{' '}
+                    {folgasDaPrevia.foraPrevia > 0
+                      ? `${folgasDaPrevia.foraPrevia} fora desta prévia`
+                      : ''}
+                    {folgasDaPrevia.foraPrevia > 0 && folgasDaPrevia.foraMes > 0 ? ' • ' : ''}
+                    {folgasDaPrevia.foraMes > 0
+                      ? `${folgasDaPrevia.foraMes} de outro mês`
+                      : ''}
+                  </span>
+                )}
+              </div>
+
+              {/* Chips dos PDFs de Folga anexados */}
+              {arquivosFolgasAgrupados.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span className="text-slate-500 font-semibold">Escalas de Folga carregadas:</span>
+                  {arquivosFolgasAgrupados.map((arq) => (
+                    <span
+                      key={arq.nome}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border ${
+                        arq.itensNaPrevia > 0
+                          ? 'bg-[#0f1322] border-purple-500/40 text-slate-200'
+                          : 'bg-[#0f1322]/50 border-[#252c4a] text-slate-500'
+                      }`}
+                      title={`${arq.nome} — ${arq.itensNaPrevia} registro(s) nesta prévia`}
+                    >
+                      <FileText className="w-2.5 h-2.5 text-purple-400" />
+                      Folga Nº {arq.numeroEscala}
+                      {arq.itensNaPrevia > 0 && (
+                        <span className="text-purple-300 font-bold">({arq.itensNaPrevia})</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onRemoverArquivoFolgasAdm(arq.nome)}
+                        className="text-slate-500 hover:text-red-400 cursor-pointer ml-0.5"
+                        title={`Remover ${arq.nome}`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Formulário rápido para inserir Folga ADM manual */}
+              {formFolgaAberto && linhasPreviaBase.length > 0 && (
+                <form
+                  onSubmit={handleSubmitFolgaRapida}
+                  className="bg-[#0f1322] border border-purple-500/40 rounded-md p-2 grid grid-cols-1 md:grid-cols-12 gap-2 items-end"
+                >
+                  <div className="md:col-span-3">
+                    <label className="block text-[10px] font-semibold text-purple-300 mb-0.5">
+                      Policial (desta Prévia)
+                    </label>
+                    <select
+                      value={folgaPmReBase || linhasPreviaBase[0]?.reBase || ''}
+                      onChange={(e) => setFolgaPmReBase(e.target.value)}
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white outline-none focus:border-purple-400"
+                    >
+                      {linhasPreviaBase.map((l) => (
+                        <option key={l.reBase} value={l.reBase} className="bg-[#15192d]">
+                          {l.postoGrad} {l.re} {l.nome}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-purple-300 mb-0.5">
+                      Data
+                    </label>
+                    <input
+                      type="date"
+                      value={folgaDataIso}
+                      onChange={(e) => setFolgaDataIso(e.target.value)}
+                      required
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs font-mono text-white outline-none focus:border-purple-400"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[10px] font-semibold text-purple-300 mb-0.5">
+                      Tipo de Folga
+                    </label>
+                    <select
+                      value={folgaTipoManual}
+                      onChange={(e) => setFolgaTipoManual(e.target.value as TipoFolgaAdm)}
+                      className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white outline-none focus:border-purple-400"
+                    >
+                      <option value="INTEGRAL" className="bg-[#15192d]">
+                        Integral (A — 0 DA)
+                      </option>
+                      <option value="MEIO_EXPEDIENTE" className="bg-[#15192d]">
+                        Meio Exp. (0 — 0 DA)
+                      </option>
+                    </select>
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                      {folgaTipoManual === 'MEIO_EXPEDIENTE'
+                        ? 'Horário / Motivo (opc.)'
+                        : 'Motivo (opcional)'}
+                    </label>
+                    <div className="flex gap-1">
+                      {folgaTipoManual === 'MEIO_EXPEDIENTE' && (
+                        <input
+                          type="text"
+                          value={folgaHorarioManual}
+                          onChange={(e) => setFolgaHorarioManual(e.target.value)}
+                          placeholder="08h às 13h"
+                          className="w-24 bg-[#15192d] border border-[#2e3559] rounded px-1.5 py-1 text-xs text-white outline-none focus:border-purple-400"
+                        />
+                      )}
+                      <input
+                        type="text"
+                        value={folgaMotivoManual}
+                        onChange={(e) => setFolgaMotivoManual(e.target.value)}
+                        placeholder="Ex: Eleição, Comp. feriado..."
+                        className="flex-1 min-w-0 bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white outline-none focus:border-purple-400"
+                      />
+                    </div>
+                  </div>
+                  <div className="md:col-span-2 flex items-center gap-1">
+                    <button
+                      type="submit"
+                      className="flex-1 px-2.5 py-1 rounded text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white cursor-pointer"
+                    >
+                      Aplicar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormFolgaAberto(false)}
+                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-[#222744] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Lista de Folgas ADM */}
+              {linhasPreviaBase.length === 0 ? (
+                <div className="bg-[#0f1322]/70 border border-dashed border-[#2e3559] rounded-md px-3 py-4 text-center text-xs text-slate-400">
+                  Processe as escalas semanais da Administração primeiro — depois anexe os PDFs de
+                  Controle de Folga Semanal para aplicar folgas integrais (A) e meios expedientes (0).
+                </div>
+              ) : folgasFiltradas.length === 0 ? (
+                <div className="bg-[#0f1322]/70 border border-dashed border-[#2e3559] rounded-md px-3 py-3 text-center text-xs text-slate-400">
+                  {folgasDaPrevia.todas.length === 0
+                    ? `Nenhuma folga semanal da Administração carregada para ${MESES_NOMES[mes - 1]}/${ano}. Clique em "Anexar Folgas ADM (.pdf)" para importar os controles semanais.`
+                    : 'Nenhuma folga corresponde ao filtro selecionado.'}
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                  {folgasFiltradas.map((av) => {
+                    const ehIntegral = av.item.tipo === 'INTEGRAL';
+                    const bordaStatus =
+                      av.status === 'recusada'
+                        ? 'border-slate-700/60 bg-[#0f1322]/40 opacity-65'
+                        : av.status === 'aprovada'
+                          ? 'border-purple-500/50 bg-purple-950/20'
+                          : 'border-purple-500/35 bg-[#0f1322]';
+                    const temOverride = codigosOverrideFolgasAdm[av.chaveOverride] !== undefined;
+
+                    return (
+                      <div
+                        key={av.item.id}
+                        className={`border rounded-md px-2.5 py-2 flex flex-col gap-1.5 ${bordaStatus}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="text-[10px] font-mono font-bold text-purple-200 bg-[#222744] px-1.5 py-0.5 rounded">
+                              {formatarDataBr(av.item.dataIso)}
+                            </span>
+                            {av.item.numeroEscala && (
+                              <span className="text-[10px] font-mono text-slate-300 bg-[#15192d] border border-[#252c4a] px-1.5 py-0.5 rounded">
+                                Nº {av.item.numeroEscala}
+                              </span>
+                            )}
+                            {av.item.secao && (
+                              <span className="text-[10px] font-semibold text-slate-300 bg-[#15192d] border border-[#252c4a] px-1.5 py-0.5 rounded">
+                                {av.item.secao}
+                              </span>
+                            )}
+                            {ehIntegral ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border bg-purple-950/80 text-purple-200 border-purple-500/50">
+                                <CalendarOff className="w-2.5 h-2.5" />
+                                Integral (0 DA)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border bg-indigo-950/80 text-indigo-200 border-indigo-500/50">
+                                <Clock className="w-2.5 h-2.5" />
+                                Meio Exp.{av.item.horarioFolga ? ` ${av.item.horarioFolga}` : ''} (0 DA)
+                              </span>
+                            )}
+                            {av.item.motivoExtra && (
+                              <span className="text-[10px] text-amber-200 bg-amber-950/50 border border-amber-500/35 px-1.5 py-0.5 rounded">
+                                {av.item.motivoExtra}
+                              </span>
+                            )}
+                            {av.status === 'aprovada' && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-purple-300">
+                                <CheckCircle2 className="w-3 h-3" /> Aplicada
+                              </span>
+                            )}
+                            {av.status === 'recusada' && (
+                              <span className="text-[10px] font-semibold text-slate-400">
+                                Recusada
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {av.policialCasado && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onFocarPoliciaisNaPrevia(
+                                    [av.policialCasado!.reBase],
+                                    `Folga ADM: ${av.policialCasado!.label}`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-[#222744] hover:bg-purple-700 text-purple-200 cursor-pointer"
+                                title="Localizar este policial na Prévia Editável"
+                              >
+                                <Eye className="w-3 h-3" />
+                                Ver na prévia
+                              </button>
+                            )}
+                            {av.status !== 'aprovada' && (
+                              <button
+                                type="button"
+                                onClick={() => onDecidirFolgaAdm(av.item.id, 'aprovada')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-purple-600 hover:bg-purple-500 text-white cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                Aprovar
+                              </button>
+                            )}
+                            {av.status !== 'recusada' && (
+                              <button
+                                type="button"
+                                onClick={() => onDecidirFolgaAdm(av.item.id, 'recusada')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-[#222744] hover:bg-red-950/70 text-slate-300 hover:text-red-300 border border-[#3a4370] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                Recusar
+                              </button>
+                            )}
+                            {av.status !== 'pendente' && (
+                              <button
+                                type="button"
+                                onClick={() => onDecidirFolgaAdm(av.item.id, 'pendente')}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-[#222744] hover:bg-[#2e3559] text-slate-300 cursor-pointer"
+                                title="Reverter decisão"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Desfazer
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#15192d] border border-[#252c4a] rounded px-2 py-1">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-white">
+                              {av.policialCasado?.label ||
+                                `${av.item.postoGrad} ${av.item.re} ${av.item.nome}`}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-mono text-[10px] bg-[#0f1322] border rounded px-1.5 py-0.5 ${
+                                temOverride ? 'border-sky-400/70' : 'border-purple-500/40'
+                              }`}
+                            >
+                              <span className="text-slate-400">
+                                {String(av.dia).padStart(2, '0')}/{String(mes).padStart(2, '0')}
+                              </span>
+                              <span className="text-slate-300">{av.codigoAntes || '∅'}</span>
+                              <ArrowRight className="w-2.5 h-2.5 text-purple-400" />
+                              <select
+                                aria-label={`Código Folga ${av.policialCasado?.label || av.item.nome} dia ${av.dia}`}
+                                value={av.codigoDepois}
+                                onChange={(e) =>
+                                  onAlterarCodigoOverrideFolgaAdm(
+                                    av.chaveOverride,
+                                    e.target.value as CodigoFrequencia
+                                  )
+                                }
+                                className="bg-transparent text-purple-300 font-bold outline-none cursor-pointer pr-0.5"
+                                title="Clique para ajustar o código aplicado (ex.: A ou 0)"
+                              >
+                                {CODIGOS_DISPONIVEIS.map((cod) => (
+                                  <option
+                                    key={cod || 'vazio'}
+                                    value={cod}
+                                    className="bg-[#15192d] text-white"
+                                  >
+                                    {cod || '∅'}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-[10px] font-mono shrink-0">
+                            <span
+                              className={
+                                av.deltaMeiaDA > 0
+                                  ? 'text-emerald-300 font-bold'
+                                  : av.deltaMeiaDA < 0
+                                    ? 'text-amber-300 font-bold'
+                                    : 'text-slate-400'
+                              }
+                            >
+                              1/2 DA: {formatarDelta(av.deltaMeiaDA)}
+                            </span>
+                            <span
+                              className={
+                                av.deltaAA > 0
+                                  ? 'text-emerald-300 font-bold'
+                                  : av.deltaAA < 0
+                                    ? 'text-amber-300 font-bold'
+                                    : 'text-slate-400'
+                              }
+                            >
+                              AA: {formatarDelta(av.deltaAA)}
+                            </span>
+                          </div>
+                        </div>
+
                         {av.avisos.length > 0 && (
                           <div className="flex flex-wrap gap-1.5">
                             {av.avisos.map((aviso, idx) => (

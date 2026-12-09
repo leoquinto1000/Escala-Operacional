@@ -191,7 +191,7 @@ export interface ConflitoEscalaAfastamento {
   arquivoOrigem: string;
 }
 
-export type OrigemCelulaDia = 'SIPA' | 'OS' | 'EXTRA' | 'MANUAL';
+export type OrigemCelulaDia = 'SIPA' | 'OS' | 'FOLGA' | 'EXTRA' | 'MANUAL';
 
 export interface LinhaFrequenciaMensal {
   reBase: string;
@@ -318,4 +318,41 @@ export interface AvaliacaoItemOS {
   impactosPorPolicial: ImpactoPolicialOS[];
   avisos: string[];
 }
+
+export type TipoFolgaAdm = 'INTEGRAL' | 'MEIO_EXPEDIENTE';
+
+export interface FolgaAdmItem {
+  id: string;
+  numeroEscala: string;
+  arquivoOrigem: string;
+  secao: string;
+  dataIso: string; // YYYY-MM-DD
+  postoGrad: string;
+  re: string;
+  reBase: string;
+  nome: string;
+  tipo: TipoFolgaAdm;
+  horarioFolga?: string;
+  motivoExtra?: string;
+  textoOriginal: string;
+  codigoSugerido: CodigoFrequencia; // 'A' para Integral (folga o dia todo) ou '0' para Meio Expediente (<8h trabalhadas)
+}
+
+export interface AvaliacaoFolgaAdm {
+  item: FolgaAdmItem;
+  status: StatusAprovacaoOS;
+  classificacao: 'IMPACTO_PREVIA' | 'FORA_DA_PREVIA' | 'FORA_DO_MES';
+  policialCasado?: { reBase: string; label: string; avisoTypo?: string };
+  dia: number;
+  codigoAntes: CodigoFrequencia;
+  codigoDepois: CodigoFrequencia;
+  deltaMeiaDA: number;
+  deltaAA: number;
+  detalheHover: string;
+  observacao?: string;
+  chaveOverride: string;
+  avisos: string[];
+  alteracao?: AlteracaoDiaOS;
+}
+
 

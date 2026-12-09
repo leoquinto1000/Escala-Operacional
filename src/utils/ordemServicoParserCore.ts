@@ -358,7 +358,7 @@ function extrairHorarioECodigo(texto: string): {
   codigo?: CodigoFrequencia;
 } {
   const reHorario =
-    /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*(\d{1,2})(?:\s*(?:h|:)\s*(\d{2})?\s*(?:min)?)?\b/i;
+    /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–|x|×)\s*(\d{1,2})(?:\s*(?:h|:)\s*(\d{2})?\s*(?:min)?)?\b/i;
   let m = texto.match(reHorario);
   let h1: number;
   let m1: number;
@@ -371,10 +371,15 @@ function extrairHorarioECodigo(texto: string): {
     h2 = parseInt(m[3], 10);
     m2 = m[4] ? parseInt(m[4], 10) : 0;
   } else {
-    // Formato militar 4 dígitos: "das 0545 às 1800" ou "0600 as 1800"
-    const reMil = /\b([012]\d)([0-5]\d)\s*(?:h|hs|hrs)?\s*(?:às|as|ás|a|-|–)\s*([012]\d)([0-5]\d)\s*(?:h|hs|hrs)?\b/i;
+    // Formato militar 4 dígitos: "das 0545 às 1800" ou "0600 as 1800" ou "0700x1800"
+    const reMil = /\b([012]\d)([0-5]\d)\s*(?:h|hs|hrs)?\s*(?:às|as|ás|a|-|–|x|×)\s*([012]\d)([0-5]\d)\s*(?:h|hs|hrs)?\b/i;
     m = texto.match(reMil);
-    if (!m) return {};
+    if (!m) {
+      if (/\bmeio\s+expediente\b/i.test(texto)) {
+        return { horarioTexto: 'MEIO EXPEDIENTE (<8h)', codigo: '0' };
+      }
+      return {};
+    }
     h1 = parseInt(m[1], 10);
     m1 = parseInt(m[2], 10);
     h2 = parseInt(m[3], 10);

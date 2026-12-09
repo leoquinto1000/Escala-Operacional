@@ -322,6 +322,7 @@ export interface ConsolidacaoParams {
   observacoesManuais: Record<string, string>; // key: reBase
   lancamentosExtras?: LancamentoExtraManual[];
   diariasSipa?: DiariaSipaRegistro[];
+  alteracoesFolgasAprovadas?: AlteracaoDiaOS[];
   alteracoesOsAprovadas?: AlteracaoDiaOS[];
   detalhesOsInformativos?: Array<{ reBase: string; dia: number; texto: string }>;
 }
@@ -354,6 +355,7 @@ export function consolidarFrequenciaMensal(
     observacoesManuais,
     lancamentosExtras = [],
     diariasSipa = [],
+    alteracoesFolgasAprovadas = [],
     alteracoesOsAprovadas = [],
     detalhesOsInformativos = [],
   } = params;
@@ -1613,9 +1615,22 @@ export function consolidarFrequenciaMensal(
         }
         break;
       }
-      default:
+      default: {
         novoCodigo = 'A';
+        const descOutroNorm = (af.tipoDescricao || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (descOutroNorm.includes('gestant') || descOutroNorm.includes('matern')) {
+          destacarAmarelo = true;
+          adicionarObservacaoEvento(
+            obsList,
+            `LICENÇA GESTANTE ATÉ ${formatarDataCurtaObs(dataTerminoEfetiva)}`,
+            af.dataInicioIso
+          );
+        }
         break;
+      }
     }
 
     let alterouCelulaAf = false;
@@ -1673,7 +1688,13 @@ export function consolidarFrequenciaMensal(
       adicionarDetalheDia(af.reBase, dia, `Pág. 2 (${af.tipoDescricao}): ${periodoAfBr}`);
     }
 
-    if (af.categoria === 'OUTRO' && alterouCelulaAf && af.tipoDescricao.trim()) {
+    const descOutroFinalNorm = (af.tipoDescricao || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const ehGestanteOuMatern =
+      descOutroFinalNorm.includes('gestant') || descOutroFinalNorm.includes('matern');
+    if (af.categoria === 'OUTRO' && alterouCelulaAf && af.tipoDescricao.trim() && !ehGestanteOuMatern) {
       adicionarObservacaoEvento(
         obsList,
         `${af.tipoDescricao.trim().toUpperCase()} ${formatarPeriodoCurtoObs(af.dataInicioIso, dataTerminoEfetiva)}`,
@@ -1685,7 +1706,7 @@ export function consolidarFrequenciaMensal(
   // 6.5 Considerar trabalhado ('1' ou código pelo horário) quando o Sobrestamento constar apenas na Página 2
   const inferirCodigoSobrestamento = (tipoDescricao: string): CodigoFrequencia => {
     const m = tipoDescricao.match(
-      /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?/i
+      /(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?\s*(?:às|as|ás|a|-|–|x|×)\s*(\d{1,2})\s*(?:h|:)\s*(\d{2})?\s*(?:min)?/i
     );
     if (m) {
       const h1 = parseInt(m[1], 10);
@@ -1720,7 +1741,7 @@ export function consolidarFrequenciaMensal(
       // Exceção: Sobrestamento Tipo B (***) imediatamente antes de CEP (no mesmo dia ou no dia seguinte, ex.: dom antes de seg)
       // apenas libera as férias para o curso (não força código '1' sem horário explícito).
       const temHorarioExplicito =
-        /\d{1,2}\s*(?:h|:)\s*\d{0,2}\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*\d{1,2}\s*(?:h|:)/i.test(
+        /\d{1,2}\s*(?:h|:)\s*\d{0,2}\s*(?:min)?\s*(?:às|as|ás|a|-|–|x|×)\s*\d{1,2}\s*(?:h|:)/i.test(
           sobr.tipoDescricao
         );
       const pIniSobr = parseIsoDate(sobr.dataInicioIso);
@@ -1966,11 +1987,17 @@ export function consolidarFrequenciaMensal(
             continue;
           }
           const ehEscolhaManual = regrasAtivas[regra.id] === true;
+          const ehExpedienteReduzidoZero =
+            codMissao === '0' &&
+            (obsMissaoNorm.includes('meio expediente') ||
+              obsMissaoNorm.includes('alteracao de escala') ||
+              obsMissaoNorm.includes('expediente'));
           if (
             atual === 'A' ||
             atual === '' ||
             ehEscolhaManual ||
             ehDiariaDiligencia ||
+            ehExpedienteReduzidoZero ||
             (ehCodigoServico(atual) && Number(codMissao) > Number(atual))
           ) {
             const mudou = atual !== codMissao || Boolean(alerta?.[parsed.dia]);
@@ -2130,6 +2157,41 @@ export function consolidarFrequenciaMensal(
     } else if (ehDiariaExtra) {
       const periodo = formatarPeriodoCurtoObs(extra.dataInicioIso, fimIso);
       adicionarObservacaoEvento(obsList, `DIÁRIA DILIGÊNCIA ${periodo}`, extra.dataInicioIso);
+    }
+  }
+
+  // 7.55 Apply Approved Folgas Semanais ADM alterations (only items explicitly approved by the user)
+  for (const alt of alteracoesFolgasAprovadas) {
+    const reBase = normalizarReBase(alt.reBase);
+    const dias = diasPorPm.get(reBase);
+    const amarelo = amareloPorPm.get(reBase);
+    const alerta = alertaAusenciaPorPm.get(reBase);
+    const obsList = obsPorPm.get(reBase);
+    if (!dias || !amarelo || !alerta || !obsList) continue;
+    if (alt.dia < 1 || alt.dia > totalDiasMes) continue;
+
+    dias[alt.dia] = alt.codigoDepois;
+    if (alt.destacarAmarelo !== undefined) {
+      amarelo[alt.dia] = alt.destacarAmarelo;
+    } else if (
+      alt.codigoDepois === 'LP' ||
+      alt.codigoDepois === 'LTS' ||
+      alt.codigoDepois === 'DS' ||
+      alt.codigoDepois === 'CV'
+    ) {
+      amarelo[alt.dia] = true;
+    } else {
+      amarelo[alt.dia] = false;
+    }
+    if (alt.destacarVermelho !== undefined) {
+      alerta[alt.dia] = alt.destacarVermelho;
+    } else {
+      alerta[alt.dia] = false;
+    }
+    marcarOrigemDia(reBase, alt.dia, 'FOLGA');
+    adicionarDetalheDia(reBase, alt.dia, alt.detalheHover);
+    if (alt.observacao && alt.observacao.trim()) {
+      adicionarObservacaoEvento(obsList, alt.observacao.trim(), alt.sortKeyObs || alt.dataIso);
     }
   }
 

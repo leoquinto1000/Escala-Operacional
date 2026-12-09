@@ -382,11 +382,12 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
    - Atenção redobrada às células com 2 ou 3 policiais empilhados na mesma caixa (ex: 330/1 ou 41.0 ou CGP I com Encarregado, Motorista e Auxiliar): extraia TODOS os policiais visíveis em cada célula!
 
 2. CÁLCULO DINÂMICO DE HORAS NA PÁGINA 1 (codigoCalculado):
-   - Leia o horário impresso para cada posto/equipe na Página 1 e calcule a duração real em horas do turno (considerando virada de meia-noite em turnos noturnos):
+   - Leia o horário impresso para cada posto/equipe ou no cabeçalho de cada coluna (inclusive em Escalas Administrativas, ex.: "SEGUNDA-FEIRA 07h00x18h00" = 11h, "08h às 18h" = 10h) e calcule a duração real em horas do turno (considerando virada de meia-noite em turnos noturnos):
      * 0: duração inferior a 8h (< 8h)
-     * 1: duração igual ou superior a 8h e inferior a 12h (>= 8h e < 12h, ex.: 08h00 às 18h00 = 10h)
-     * 2: duração igual ou superior a 12h e inferior a 18h (>= 12h e < 18h, ex.: 04h45 às 17h, 05h45 às 18h, 07h45 às 20h, 06h45 às 19h, 11h às 23h, 16h45 às 05h, 17h45 às 06h)
+     * 1: duração igual ou superior a 8h e inferior a 12h (>= 8h e < 12h — meia DA, ex.: Escala Administrativa 07h00x18h00 = 11h, 08h00 às 18h00 = 10h, 09h00 às 18h00 = 9h)
+     * 2: SOMENTE quando a duração for igual ou superior a 12h e inferior a 18h (>= 12h e < 18h, ex.: 04h45 às 17h, 05h45 às 18h, 07h45 às 20h, 06h45 às 19h, 11h às 23h, 16h45 às 05h, 17h45 às 06h)
      * 3: duração ou dobra contínua igual ou superior a 18h e inferior a 24h (>= 18h e < 24h).
+   - Em ESCALA ADMINISTRATIVA (sem divisão Diurno/Noturno), todas as alocações pertencem a turno "ADMINISTRACAO": recebem codigoCalculado = 0 quando o turno tiver menos de 8 horas (< 8h, inclusive meio expediente), codigoCalculado = 1 (meia DA) quando tiver de 8h a menos de 12h (>= 8h e < 12h), e codigoCalculado = 2 somente quando tiver 12 horas ou mais (>= 12h e < 18h).
 
 3. TABELAS DE AFASTAMENTOS DA PÁGINA 2 (afastamentosPagina2):
    - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 24/08/2026 a 02/10/2026):

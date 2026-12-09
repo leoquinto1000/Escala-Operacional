@@ -392,7 +392,7 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
    - Extraia TODAS as linhas de TODOS os quadros da Página 2 (mesmo quando a data de início ou término cruzar meses, ex: 19/10/2026 a 02/11/2026 ou 24/08/2026 a 02/10/2026):
      * Férias -> categoria "FERIAS"
      * Sobrestamento -> categoria "SOBRESTAMENTO" (NUNCA classifique Sobrestamento como FERIAS! Se o término for "***", defina terminoIndeterminado: true; se tiver data final específica, defina terminoIndeterminado: false)
-     * Licença Prêmio -> categoria "LP"
+     * Licença Prêmio -> categoria "LP" (SOMENTE quando constar em Férias/Licença-Prêmio ou Afastamentos; NUNCA classifique códigos do quadro Restrição Médica como "LP", "LP - OU - SP" ou "SN" como Licença Prêmio)
      * Dispensa de Serviço / Dispensa do Serviço / DS -> categoria "DS"
      * LTS -> categoria "LTS" (se término vazio ou "***", marque terminoIndeterminado: true)
      * Convalescença médica / Conval -> categoria "CONVALESCENCA" (se término vazio ou "***", marque terminoIndeterminado: true)
@@ -405,7 +405,7 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
      * Luto -> categoria "LUTO"
      * A disposição do CPRv / outra OPM -> categoria "DISPOSICAO"
      * Falta ao Serviço -> categoria "FS"
-   - Extraia também o quadro Restrição Médica / Operacional em restricoesMedicas.
+   - Extraia o quadro "Restrição Médica / Operacional" EXCLUSIVAMENTE em restricoesMedicas (NUNCA em afastamentosPagina2), pois códigos como "LP", "LP - OU - SP" e "SN" nesse quadro são restrições médicas e não afastamentos.
    - Corrija erros de digitação óbvios em datas (ex: "18/011/26" -> "2026-11-18").
 
 4. OBSERVAÇÕES NUMERADAS DA PÁGINA 2:

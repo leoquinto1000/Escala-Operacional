@@ -59,6 +59,8 @@ interface DocumentosComplementaresPanelProps {
   carregandoOS: boolean;
   codigosOverrideOS: Record<string, CodigoFrequencia>;
   onAlterarCodigoOverrideOS: (chaveOverride: string, codigo: CodigoFrequencia | undefined) => void;
+  diasOverrideOS: Record<string, number>;
+  onAlterarDiasOverrideOS: (itemId: string, qtdDias: number | undefined) => void;
   onImportarOS: (files: FileList | null) => void;
   onAdicionarOsManual: (item: OrdemServicoItem, aprovarImediatamente: boolean) => void;
   onDecidirItemOS: (itemId: string, decisao: StatusAprovacaoOS) => void;
@@ -106,7 +108,7 @@ function formatarDelta(n: number): string {
 }
 
 type AbaDocumentos = 'dd' | 'os';
-type FiltroStatusOS = 'todos' | 'trocas' | 'pendente' | 'aprovada' | 'recusada';
+type FiltroStatusOS = 'todos' | 'trocas' | 'pendente' | 'aprovada' | 'conferencia' | 'recusada';
 
 export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPanelProps> = ({
   mes,
@@ -123,6 +125,8 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
   carregandoOS,
   codigosOverrideOS,
   onAlterarCodigoOverrideOS,
+  diasOverrideOS,
+  onAlterarDiasOverrideOS,
   onImportarOS,
   onAdicionarOsManual,
   onDecidirItemOS,
@@ -218,32 +222,43 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
   const ehTipoTrocaEscala = (tipo: OrdemServicoItem['tipoEvento']) =>
     tipo === 'TROCA' || tipo === 'INVERSAO' || tipo === 'ADEQUACAO_TROCA_DIA';
 
-  // OS: retorna ESTRITAMENTE somente itens com impacto em policiais presentes na Prévia Editável e no mês ativo
-  // Prioriza Trocas / Inversões de Serviço no topo de cada status, pois são alterações de escala que devem ser cumpridas
+  // OS: retorna TODOS os itens que citam policiais presentes na Prévia Editável no mês ativo
+  // (tanto alterações automáticas IMPACTO_PELOTAO quanto conferência INFORMATIVO_PELOTAO).
+  // Mantém estritamente ocultos itens de outros pelotões ou fora do mês.
   const osDaPrevia = useMemo(() => {
-    const impacto = avaliacoesOS.filter((av) => av.classificacao === 'IMPACTO_PELOTAO');
-    const ordemStatus: Record<StatusAprovacaoOS, number> = {
-      pendente: 0,
-      aprovada: 1,
-      recusada: 2,
+    const doPelotao = avaliacoesOS.filter(
+      (av) => av.classificacao === 'IMPACTO_PELOTAO' || av.classificacao === 'INFORMATIVO_PELOTAO'
+    );
+    const ordemGrupo = (av: AvaliacaoItemOS): number => {
+      if (av.status === 'recusada') return 3;
+      if (av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'pendente') return 0;
+      if (av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'aprovada') return 1;
+      return 2; // INFORMATIVO_PELOTAO (Conferência)
     };
     const prioridadeTipo = (tipo: OrdemServicoItem['tipoEvento']): number => {
       if (tipo === 'TROCA' || tipo === 'INVERSAO') return 0;
       if (tipo === 'ADEQUACAO_TROCA_DIA') return 1;
       return 2;
     };
-    impacto.sort(
+    doPelotao.sort(
       (a, b) =>
-        ordemStatus[a.status] - ordemStatus[b.status] ||
+        ordemGrupo(a) - ordemGrupo(b) ||
         prioridadeTipo(a.item.tipoEvento) - prioridadeTipo(b.item.tipoEvento) ||
         (a.item.datasPrincipalIso[0] || '').localeCompare(b.item.datasPrincipalIso[0] || '') ||
         a.item.osNumero.localeCompare(b.item.osNumero)
     );
-    const pendentes = impacto.filter((a) => a.status === 'pendente').length;
-    const aprovadas = impacto.filter((a) => a.status === 'aprovada').length;
-    const recusadas = impacto.filter((a) => a.status === 'recusada').length;
-    const trocas = impacto.filter((a) => ehTipoTrocaEscala(a.item.tipoEvento)).length;
-    return { todas: impacto, pendentes, aprovadas, recusadas, trocas };
+    const pendentes = doPelotao.filter(
+      (a) => a.classificacao === 'IMPACTO_PELOTAO' && a.status === 'pendente'
+    ).length;
+    const aprovadas = doPelotao.filter(
+      (a) => a.classificacao === 'IMPACTO_PELOTAO' && a.status === 'aprovada'
+    ).length;
+    const conferencia = doPelotao.filter(
+      (a) => a.classificacao === 'INFORMATIVO_PELOTAO' && a.status !== 'recusada'
+    ).length;
+    const recusadas = doPelotao.filter((a) => a.status === 'recusada').length;
+    const trocas = doPelotao.filter((a) => ehTipoTrocaEscala(a.item.tipoEvento)).length;
+    return { todas: doPelotao, pendentes, aprovadas, conferencia, recusadas, trocas };
   }, [avaliacoesOS]);
 
   const osFiltrada = useMemo(() => {
@@ -251,8 +266,14 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
     return osDaPrevia.todas.filter((av) => {
       if (filtroStatusOS === 'trocas') {
         if (!ehTipoTrocaEscala(av.item.tipoEvento)) return false;
-      } else if (filtroStatusOS !== 'todos' && av.status !== filtroStatusOS) {
-        return false;
+      } else if (filtroStatusOS === 'pendente') {
+        if (!(av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'pendente')) return false;
+      } else if (filtroStatusOS === 'aprovada') {
+        if (!(av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'aprovada')) return false;
+      } else if (filtroStatusOS === 'conferencia') {
+        if (!(av.classificacao === 'INFORMATIVO_PELOTAO' && av.status !== 'recusada')) return false;
+      } else if (filtroStatusOS === 'recusada') {
+        if (av.status !== 'recusada') return false;
       }
       if (!q) return true;
       const batePm = av.policiaisCasados.some((pm) => pm.label.toLowerCase().includes(q));
@@ -787,6 +808,7 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                       { id: 'trocas', label: `Trocas (${osDaPrevia.trocas})` },
                       { id: 'pendente', label: `Pendentes (${osDaPrevia.pendentes})` },
                       { id: 'aprovada', label: `Aprovadas (${osDaPrevia.aprovadas})` },
+                      { id: 'conferencia', label: `Conferência (${osDaPrevia.conferencia})` },
                       { id: 'recusada', label: `Recusadas (${osDaPrevia.recusadas})` },
                     ] as const
                   ).map((f) => (
@@ -802,7 +824,9 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                               ? 'bg-amber-600 text-white'
                               : f.id === 'aprovada'
                                 ? 'bg-emerald-600 text-white'
-                                : 'bg-indigo-600 text-white'
+                                : f.id === 'conferencia'
+                                  ? 'bg-slate-600 text-white'
+                                  : 'bg-indigo-600 text-white'
                           : f.id === 'trocas' && osDaPrevia.trocas > 0
                             ? 'bg-sky-950/60 text-sky-300 border border-sky-500/40 hover:bg-sky-900/60'
                             : 'bg-[#0f1322] text-slate-300 border border-[#252c4a] hover:bg-[#222744]'
@@ -1096,17 +1120,38 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                 <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
                   {osFiltrada.map((av) => {
                     const badgeTipo = LABEL_TIPO_OS[av.item.tipoEvento];
+                    const ehConferencia = av.classificacao === 'INFORMATIVO_PELOTAO';
                     const ehTrocaPrioritaria =
                       av.item.tipoEvento === 'TROCA' || av.item.tipoEvento === 'INVERSAO';
                     const bordaStatus =
-                      av.status === 'aprovada'
-                        ? 'border-emerald-500/45 bg-emerald-950/15'
-                        : av.status === 'recusada'
-                          ? 'border-slate-700/60 bg-[#0f1322]/40 opacity-65'
+                      av.status === 'recusada'
+                        ? 'border-slate-700/60 bg-[#0f1322]/40 opacity-65'
+                        : !ehConferencia && av.status === 'aprovada'
+                          ? 'border-emerald-500/45 bg-emerald-950/15'
                           : ehTrocaPrioritaria
                             ? 'border-sky-400/70 bg-sky-950/20'
-                            : 'border-amber-500/45 bg-[#0f1322]';
-                    const reBasesAfetados = av.impactosPorPolicial.map((imp) => imp.reBase);
+                            : ehConferencia
+                              ? 'border-slate-600/60 bg-[#0f1322]/85'
+                              : 'border-amber-500/45 bg-[#0f1322]';
+                    const reBasesAfetados = av.policiaisCasados.map((pm) => pm.reBase);
+                    const resComImpacto = new Set(av.impactosPorPolicial.map((imp) => imp.reBase));
+                    const policiaisSemAlteracaoAuto = av.policiaisCasados.filter(
+                      (pm) => !resComImpacto.has(pm.reBase)
+                    );
+                    const datasRelevantesMes = Array.from(
+                      new Set([
+                        ...(av.item.datasPrincipalIso || []),
+                        ...(av.item.datasCompensacaoIso || []),
+                        ...(av.item.datasFolgaIso || []),
+                        ...(av.item.datasServicoIso || []),
+                      ])
+                    )
+                      .map((iso) => {
+                        const p = parseIsoDate(iso);
+                        return p && p.mes === mes && p.ano === ano ? { iso, dia: p.dia } : null;
+                      })
+                      .filter((x): x is { iso: string; dia: number } => x !== null)
+                      .sort((a, b) => a.dia - b.dia);
 
                     return (
                       <div
@@ -1132,16 +1177,50 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                                 Prioridade • Escala
                               </span>
                             )}
+                            {ehConferencia && av.status !== 'recusada' && (
+                              <span
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 border border-slate-600/60"
+                                title="Policial(is) da Prévia citado(s) nesta OS sem alteração automática pendente — você pode conferir ou ajustar o código manualmente abaixo"
+                              >
+                                Conferência • Sem alteração auto.
+                              </span>
+                            )}
                             {(av.item.tipoEvento === 'CONVALESCENCA' ||
                               av.item.tipoEvento === 'LUTO' ||
-                              av.item.tipoEvento === 'DS') &&
-                              av.alteracoes.length > 0 && (
-                                <span className="text-[10px] font-mono font-semibold text-amber-200 bg-amber-950/60 border border-amber-500/40 px-1.5 py-0.5 rounded">
-                                  {av.alteracoes.length}{' '}
-                                  {av.alteracoes.length === 1 ? 'dia' : 'dias'}
-                                </span>
+                              av.item.tipoEvento === 'DS' ||
+                              av.item.tipoEvento === 'FOLGA_DISPENSA' ||
+                              av.item.tipoEvento === 'SOBRESTAMENTO_SERVICO') &&
+                              av.item.datasPrincipalIso.length > 0 && (
+                                <label
+                                  className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                                    diasOverrideOS[av.item.id] !== undefined
+                                      ? 'text-sky-200 bg-sky-950/70 border-sky-400/60'
+                                      : 'text-amber-200 bg-amber-950/60 border-amber-500/40'
+                                  }`}
+                                  title="Quantidade de dias aplicada na prévia a partir da data inicial da OS (clique para ajustar)"
+                                >
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={60}
+                                    aria-label={`Quantidade de dias OS ${av.item.osNumero} item ${av.item.numeroItem}`}
+                                    value={diasOverrideOS[av.item.id] ?? av.item.datasPrincipalIso.length}
+                                    onChange={(e) => {
+                                      const val = parseInt(e.target.value, 10);
+                                      if (!Number.isNaN(val) && val >= 1) {
+                                        onAlterarDiasOverrideOS(av.item.id, val);
+                                      }
+                                    }}
+                                    className="w-8 bg-transparent text-center font-mono font-bold outline-none"
+                                  />
+                                  <span>
+                                    {(diasOverrideOS[av.item.id] ?? av.item.datasPrincipalIso.length) === 1
+                                      ? 'dia'
+                                      : 'dias'}
+                                  </span>
+                                </label>
                               )}
-                            {av.status === 'aprovada' && (
+                            {!ehConferencia && av.status === 'aprovada' && (
                               <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-300">
                                 <CheckCircle2 className="w-3 h-3" /> Aplicada
                               </span>
@@ -1168,7 +1247,7 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                               <Eye className="w-3 h-3" />
                               Ver na prévia
                             </button>
-                            {av.status !== 'aprovada' && (
+                            {!ehConferencia && av.status !== 'aprovada' && (
                               <button
                                 type="button"
                                 onClick={() => onDecidirItemOS(av.item.id, 'aprovada')}
@@ -1185,7 +1264,7 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-[#222744] hover:bg-red-950/70 text-slate-300 hover:text-red-300 border border-[#3a4370] cursor-pointer"
                               >
                                 <X className="w-3 h-3" />
-                                Recusar
+                                {ehConferencia ? 'Dispensar' : 'Recusar'}
                               </button>
                             )}
                             {av.status !== 'pendente' && (
@@ -1202,7 +1281,7 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                           </div>
                         </div>
 
-                        {/* Linha 2: Quadro direto Antes -> Depois (com seletor de código editável inline) */}
+                        {/* Linha 2: Quadro direto Antes -> Depois + policiais da Prévia em conferência */}
                         <div className="space-y-1">
                           {av.impactosPorPolicial.map((imp) => (
                             <div
@@ -1283,6 +1362,62 @@ export const DocumentosComplementaresPanel: React.FC<DocumentosComplementaresPan
                               </div>
                             </div>
                           ))}
+
+                          {policiaisSemAlteracaoAuto.map((pm) => {
+                            const linhaPm = efetivoPorReBase.get(pm.reBase);
+                            return (
+                              <div
+                                key={`conf_${pm.reBase}`}
+                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#15192d]/65 border border-[#252c4a]/80 rounded px-2 py-1"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className="font-semibold text-slate-200">{pm.label}</span>
+                                  {datasRelevantesMes.map(({ dia }) => {
+                                    const atual = linhaPm?.dias[dia] ?? '';
+                                    const chaveOv = `${av.item.id}_${pm.reBase}_${dia}`;
+                                    return (
+                                      <span
+                                        key={`${pm.reBase}_${dia}`}
+                                        className="inline-flex items-center gap-1 font-mono text-[10px] bg-[#0f1322] border border-[#2e3559] rounded px-1.5 py-0.5"
+                                      >
+                                        <span className="text-slate-400">
+                                          {String(dia).padStart(2, '0')}/
+                                          {String(mes).padStart(2, '0')}
+                                        </span>
+                                        <span className="text-slate-400">atual:</span>
+                                        <select
+                                          aria-label={`Conferência OS ${pm.label} dia ${dia}`}
+                                          value={atual}
+                                          onChange={(e) => {
+                                            const novo = e.target.value as CodigoFrequencia;
+                                            onAlterarCodigoOverrideOS(
+                                              chaveOv,
+                                              novo === atual ? undefined : novo
+                                            );
+                                          }}
+                                          className="bg-transparent text-sky-300 font-bold outline-none cursor-pointer pr-0.5"
+                                          title="Código atual na prévia — selecione outro código para criar alteração"
+                                        >
+                                          {CODIGOS_DISPONIVEIS.map((cod) => (
+                                            <option
+                                              key={cod || 'vazio'}
+                                              value={cod}
+                                              className="bg-[#15192d] text-white"
+                                            >
+                                              {cod || '∅'}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  Sem mudança auto.
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
 
                         {/* Linha 3: Texto original compacto + aviso relevante (se houver) */}

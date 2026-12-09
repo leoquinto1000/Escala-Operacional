@@ -153,18 +153,27 @@ function reconstruirLinhasPagina(page: PdfPageLayout, tolY = 4): Array<{ y: numb
 
 function limparTextoNormalizado(texto: string): string {
   return texto
-    // Normaliza RE com ponto ou barra ou espaços: "116.778-2", "116778 - 2", "116778/2" -> "116778-2"
-    .replace(/\b(\d{2,3})\.(\d{3})\s*[-–\/]\s*([\dA-Za-z])\b/g, '$1$2-$3')
-    .replace(/\b(\d{5,6})\s*[-–\/]\s*([\dA-Za-z])\b/g, '$1-$2')
+    // Normaliza RE com ponto, barra, travessão ou espaços internos: "116.778-2", "116778 — 2", "170 691-8" -> "170691-8"
+    .replace(/\b(\d{2,3})\.(\d{3})\s*[-–—\/]\s*([\dA-Za-z])\b/g, '$1$2-$3')
+    .replace(/\b(\d{5,6})\s*[-–—\/]\s*([\dA-Za-z])\b/g, '$1-$2')
+    .replace(/\b(\d{2,4})\s+(\d{2,4})\s*[-–—\/]\s*([\dA-Za-z])\b/g, (full, a: string, b: string, c: string) =>
+      a.length + b.length === 5 || a.length + b.length === 6 ? `${a}${b}-${c}` : full
+    )
     // Corrige colagens de texto justificado em PDFs do Word
     .replace(/\b([123])\s+([º°ª])\s*(Sgt|Ten)/gi, '$1$2 $3')
     .replace(/\b([123][º°ª])(Sgt|Ten)/gi, '$1 $2')
     .replace(/\b(Sgt|Cb|Sd|Ten|Subten|Cap|Maj|Cel)\.?PM\b/gi, '$1 PM')
     .replace(/\b(PM|Sgt|Cb|Sd|Ten|Subten|Cap|Maj|Cel)(\d{5,6}-[\dA-Za-z])\b/gi, '$1 $2')
     .replace(/\b(\d{5,6}-[\dA-Za-z])([A-ZÀ-Ý][a-zà-ÿ])/g, '$1 $2')
-    .replace(/\b(\d{1,2})\s*\(([a-zà-ÿ\s-]+)\)\s*(dias?)\b/gi, '$1 ($2) $3')
+    // Corrige quebra de kerning em quantidades de 2 dígitos: "0 2 (dois) dias", "1 5 (quinze) dias"
+    .replace(/\b(\d)\s+(\d)\s*\(([a-zà-ÿ\s-]+)\)\s*(dia\s*\(s\)|dias?)\b/gi, '$1$2 ($3) $4')
+    .replace(/\b(\d{1,2})\s*\(([a-zà-ÿ\s-]+)\)\s*(dia\s*\(s\)|dias?)\b/gi, '$1 ($2) $3')
     .replace(/\bEm(\d{1,2}[A-Z]{3}\d{2})/gi, 'Em $1')
-    .replace(/\bEm\s+(\d)\s+(\d[A-Z]{3}\d{2})/gi, 'Em $1$2')
+    // Corrige quebra de kerning em datas precedidas por preposição ("Em 1 9MAI26", "a contar de 2 5MAI26")
+    .replace(
+      /\b(Em|de|do|da|dia|dias|a|à|ate|até|no|nos)\s+(\d)\s+(\d\s*(?:JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)\d{0,4})\b/gi,
+      '$1 $2$3'
+    )
     .replace(/\bcumpre\s+m\b/gi, 'cumprem')
     .replace(/\s+/g, ' ')
     .trim();
@@ -295,8 +304,8 @@ function extrairDatasDoTexto(texto: string, anoPadrao: number): string[] {
     }
   }
 
-  // 5. DD/MM/YYYY ou DD/MM/AA
-  const reBarra = /\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g;
+  // 5. DD/MM/YYYY, DD/MM/AA, DD.MM.YYYY ou DD-MM-YYYY
+  const reBarra = /\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})\b/g;
   while ((m = reBarra.exec(texto)) !== null) {
     const d = parseInt(m[1], 10);
     const mes = parseInt(m[2], 10);
@@ -306,13 +315,39 @@ function extrairDatasDoTexto(texto: string, anoPadrao: number): string[] {
   }
 
   // 6. DD/MM sem ano quando precedido por marcador de data ("em 25/05", "dia 25/05", "a contar de 25/05")
-  const reBarraCurta = /\b(?:em|dia|dias|contar\s+de|partir\s+de)\s+(\d{1,2})\/(\d{1,2})\b(?!\/)/gi;
+  const reBarraCurta = /\b(?:em|dia|dias|contar\s+de|partir\s+de|ate|até)\s+(\d{1,2})\/(\d{1,2})\b(?!\/)/gi;
   while ((m = reBarraCurta.exec(texto)) !== null) {
     const d = parseInt(m[1], 10);
     const mes = parseInt(m[2], 10);
     if (mes >= 1 && mes <= 12 && d >= 1 && d <= 31) {
       add(formatarIso(anoPadrao, mes, d));
     }
+  }
+
+  // 7. Data por extenso ("25 de maio de 2026", "25 de maio")
+  const MES_EXTENSO: Record<string, number> = {
+    janeiro: 1,
+    fevereiro: 2,
+    marco: 3,
+    abril: 4,
+    maio: 5,
+    junho: 6,
+    julho: 7,
+    agosto: 8,
+    setembro: 9,
+    outubro: 10,
+    novembro: 11,
+    dezembro: 12,
+  };
+  const normTextoData = normStr(texto);
+  const reExtenso =
+    /\b(\d{1,2})\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)(?:\s+de\s+(\d{2,4}))?\b/gi;
+  while ((m = reExtenso.exec(normTextoData)) !== null) {
+    const d = parseInt(m[1], 10);
+    const mes = MES_EXTENSO[m[2].toLowerCase()];
+    let ano = m[3] ? parseInt(m[3], 10) : anoPadrao;
+    if (ano < 100) ano += 2000;
+    if (mes) add(formatarIso(ano, mes, d));
   }
 
   return encontradas;
@@ -389,26 +424,54 @@ const PALAVRAS_NUMEROS_DIAS: Record<string, number> = {
   dezenove: 19,
   vinte: 20,
   trinta: 30,
+  quarenta: 40,
+  cinquenta: 50,
+  sessenta: 60,
 };
 
 /**
- * Extrai a quantidade explícita de dias (ex.: "02 (dois) dias", "05 dias", "03 dia(s)", "cinco dias").
- * Retorna null quando não houver quantidade explícita no texto (preservando intervalos de datas).
+ * Extrai a quantidade explícita de dias mencionada na OS:
+ * - "02 (dois) dias", "02(dois) dias", "02 - (dois) dias", "05 dias", "03 dia(s)"
+ * - "dois (02) dias", "três (3) dias" (extenso antes do número entre parênteses)
+ * - "dois dias", "cinco dias", "vinte e cinco dias" (somente por extenso)
+ * Retorna null quando não houver quantidade explícita no texto.
  */
 function extrairQuantidadeDiasExplicita(texto: string): number | null {
+  const textoLimpo = limparTextoNormalizado(texto);
+
   // 1. Número em dígitos seguido de opcional "(extenso)" e "dia(s)" / "dias"
-  const mDig = texto.match(
-    /\b(\d{1,2})\s*(?:\([^)]{1,35}\)\s*)?(?:dia\s*\(s\)|dias?)\b/i
+  const mDig = textoLimpo.match(
+    /\b(\d{1,2})\s*(?:[-–]\s*)?(?:\([^)]{1,40}\)\s*)?(?:[-–]\s*)?(?:dia\s*\(s\)|dias?)\b/i
   );
   if (mDig) {
     const n = parseInt(mDig[1], 10);
     if (n >= 1 && n <= 60) return n;
   }
 
-  // 2. Número escrito somente por extenso ("por cinco dias", "fica três dias")
-  const norm = normStr(texto);
+  // 2. Extenso seguido de "(02)" ou "(2)" e "dias" (ex.: "dois (02) dias", "três (3) dias")
+  const norm = normStr(textoLimpo);
+  const mExtComDig = norm.match(
+    /\b(?:[a-z]+(?:\s+e\s+[a-z]+)?)\s*\(\s*(\d{1,2})\s*\)\s*(?:dia\s*\(s\)|dias?)\b/i
+  );
+  if (mExtComDig) {
+    const n = parseInt(mExtComDig[1], 10);
+    if (n >= 1 && n <= 60) return n;
+  }
+
+  // 3. Composto por extenso ("vinte e um dias", "trinta e dois dias")
+  const mComp = norm.match(
+    /\b(vinte|trinta|quarenta|cinquenta)\s+e\s+(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)\s+(?:dia\s*\(s\)|dias?)\b/i
+  );
+  if (mComp) {
+    const n =
+      (PALAVRAS_NUMEROS_DIAS[mComp[1].toLowerCase()] || 0) +
+      (PALAVRAS_NUMEROS_DIAS[mComp[2].toLowerCase()] || 0);
+    if (n >= 1 && n <= 60) return n;
+  }
+
+  // 4. Número simples escrito somente por extenso ("por cinco dias", "fica dois dias")
   const mExt = norm.match(
-    /\b(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta)\s+(?:dia\s*\(s\)|dias?)\b/i
+    /\b(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte|trinta|quarenta|cinquenta|sessenta)\s+(?:dia\s*\(s\)|dias?)\b/i
   );
   if (mExt) {
     const n = PALAVRAS_NUMEROS_DIAS[mExt[1].toLowerCase()];
@@ -416,6 +479,63 @@ function extrairQuantidadeDiasExplicita(texto: string): number | null {
   }
 
   return null;
+}
+
+/**
+ * Localiza a data explicitamente marcada como início ("a contar de ...", "a partir de ...", "com início em ...").
+ */
+function extrairDataInicioAContarDe(texto: string, anoPadrao: number): string | null {
+  const m = texto.match(
+    /\b(?:a\s+contar\s+d[eo](?:\s+dia)?|a\s+partir\s+d[eo](?:\s+dia)?|com\s+in[ií]cio\s+(?:em|no\s+dia)|iniciando(?:-se)?\s+(?:em|no\s+dia))\s+([^,;.\n]{4,35})/i
+  );
+  if (!m) return null;
+  const datas = extrairDatasDoTexto(m[1], anoPadrao);
+  return datas[0] || null;
+}
+
+/**
+ * Localiza uma data de término separada no texto ("até 28MAI26", "com término em 28/05/2026").
+ */
+function extrairDataTerminoExplicita(texto: string, anoPadrao: number): string | null {
+  const m = texto.match(
+    /\b(?:at[eé](?:\s+o\s+dia)?|com\s+t[eé]rmino\s+(?:em|no\s+dia)|findando(?:-se)?\s+(?:em|no\s+dia))\s+([^,;.\n]{4,35})/i
+  );
+  if (!m) return null;
+  const datas = extrairDatasDoTexto(m[1], anoPadrao);
+  return datas[0] || null;
+}
+
+/**
+ * Resolve todas as datas de um evento de OS respeitando fielmente:
+ * 1) Quantidade explícita de dias ("02 (dois) dias a contar de 25MAI26" -> 25/05 e 26/05)
+ * 2) Intervalo explícito início..término ("a contar de 25MAI26 ... até 28MAI26" -> 25, 26, 27, 28/05)
+ * 3) Lista/intervalo de datas já extraído do texto.
+ */
+function resolverDatasPeriodoOS(
+  texto: string,
+  datasExtraidas: string[],
+  anoPadrao: number
+): string[] {
+  const dataInicioMarcada = extrairDataInicioAContarDe(texto, anoPadrao);
+  const dataInicio = dataInicioMarcada || datasExtraidas[0];
+  if (!dataInicio) return [];
+
+  const qtdExplicita = extrairQuantidadeDiasExplicita(texto);
+  if (qtdExplicita !== null) {
+    // Se não há "a contar de" / "a partir de" e o texto já listou exatamente a mesma quantidade de datas (ex.: "Em 10 e 15MAI26, frui 02 dias"), preserva as datas explícitas
+    if (!dataInicioMarcada && datasExtraidas.length === qtdExplicita) {
+      return Array.from(new Set(datasExtraidas)).sort();
+    }
+    return expandirIntervaloIso(dataInicio, qtdExplicita);
+  }
+
+  const dataFimMarcada = extrairDataTerminoExplicita(texto, anoPadrao);
+  if (dataFimMarcada && dataFimMarcada >= dataInicio) {
+    const expandido = expandirEntreDatasIso(dataInicio, dataFimMarcada);
+    if (expandido.length > 0) return expandido;
+  }
+
+  return Array.from(new Set(datasExtraidas)).sort();
 }
 
 const STOP_PALAVRAS_NOME = new Set([
@@ -694,16 +814,18 @@ function extrairPoliciaisDoTrecho(trecho: string): PolicialRefOS[] {
 }
 
 /**
- * Remove apenas o complemento secundário onde o PM citado não é o sujeito da alteração
+ * Remove apenas o complemento secundário onde o PM citado não é o sujeito principal da alteração
  * (ex.: "compõe equipe com o Sd PM X", "como motorista do 2º Ten PM X", "em substituição a Sd PM X"),
- * preservando eventuais outras cláusulas e policiais que venham depois na mesma frase.
+ * parando antes de conectores que introduzem outro sujeito ("e o Sd PM Y") para nunca engolir policiais.
  */
 function extrairTrechoSujeitos(texto: string): string {
-  const stopClause = '[^,.;\\n]*';
+  // Para em pontuação OU antes de " e (o/a/os/as) <patente>" que introduz novo policial sujeito
+  const stopBeforeNextSubject =
+    '(?:(?!\\s+e\\s+(?:(?:o|a|os|as)\\s+)?(?:(?:1|2|3)\\s*[º°ª]?\\s*(?:Ten|Sgt)|Sub[\\s\\-]*Ten|Subten|ST|Cap|Maj|Cel|Cbs?|Sds?)\\b)[^,.;\\n])*';
   return texto
-    .replace(new RegExp(`\\b(?:e\\s+)?comp[oõ]em?\\s+equipe\\s+com\\b${stopClause}`, 'gi'), ' ')
-    .replace(new RegExp(`\\bcomo\\s+motorista\\s+d[oa]\\b${stopClause}`, 'gi'), ' ')
-    .replace(new RegExp(`\\bem\\s+substitui[cç][aã]o\\s+[àao]+\\b${stopClause}`, 'gi'), ' ')
+    .replace(new RegExp(`\\b(?:e\\s+)?comp[oõ]em?\\s+equipe\\s+com\\b${stopBeforeNextSubject}`, 'gi'), ' ')
+    .replace(new RegExp(`\\bcomo\\s+motorista\\s+d[oa]\\b${stopBeforeNextSubject}`, 'gi'), ' ')
+    .replace(new RegExp(`\\bem\\s+substitui[cç][aã]o\\s+[àao]+\\b${stopBeforeNextSubject}`, 'gi'), ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -776,7 +898,44 @@ function classificarItemNumerado(params: {
     };
   }
 
-  // 3. ADEQUAÇÃO / FOLGA EM UM DIA + CUMPRE EM OUTRO (ou CUMPRE EM UM DIA + DISPENSADO EM OUTRO)
+  // 3. CONVALESCENÇA MÉDICA / LTS / ATESTADO / AFASTAMENTO MÉDICO (avaliado ANTES de Adequação para nunca ser sequestrado por menção a substituto)
+  const ehConval =
+    /\bconvales?cen[cç]i?a\b|\bconval(?:es?c?)?(?:\.|\b)|\batestado\s+medic[oa]\b|\bafastamento\s+medic[oa]\b|\brepouso\s+medic[oa]\b/i.test(
+      norm
+    );
+  const ehLts =
+    /\blts\b|\blicenca\s+(?:para\s+tratamento\s+de\s+saude|medica|de\s+saude|saude)\b/i.test(norm);
+  if (ehConval || ehLts) {
+    const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
+    const codigoAf: CodigoFrequencia = ehLts && !ehConval ? 'LTS' : 'CV';
+    const prefixoObs = codigoAf === 'LTS' ? 'LTS' : 'CONVAL';
+    const obsCurta =
+      datas.length > 0
+        ? `${prefixoObs} ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
+        : codigoAf === 'LTS'
+          ? 'LTS'
+          : 'CONVALESCENÇA MÉDICA';
+
+    return {
+      id,
+      osNumero,
+      assunto,
+      arquivoOrigem,
+      formatoOrigem: 'ALTERACAO',
+      numeroItem,
+      textoOriginal: textoLimpo,
+      tipoEvento: 'CONVALESCENCA',
+      temImpactoPotencial: policiais.length > 0 && datas.length > 0,
+      policiais,
+      datasPrincipalIso: datas,
+      codigoSugerido: codigoAf,
+      destacarAmarelo: true,
+      observacaoCurta: obsCurta,
+    };
+  }
+
+  // 4. ADEQUAÇÃO / FOLGA EM UM DIA + CUMPRE EM OUTRO (ou CUMPRE EM UM DIA + DISPENSADO EM OUTRO)
   const temFolgaOuDispensa = /\b(?:folga|dispensad[oa]s?)\b/i.test(norm);
   const temCumpreEscala = /\bcumpre(?:m)?\s+(?:escala|servi[cç]o|hor[aá]rio)|dever[aá]\s+cumprir|assume\s+(?:o\s+)?servi[cç]o\b/i.test(norm);
   if (temFolgaOuDispensa && temCumpreEscala) {
@@ -821,61 +980,18 @@ function classificarItemNumerado(params: {
     };
   }
 
-  // 4. CONVALESCENÇA MÉDICA / LTS / AFASTAMENTO MÉDICO
-  const ehConval = /\bconvales?cen[cç]i?a\b|\bconval\.?\b/i.test(norm);
-  const ehLts = /\blts\b|\blicenca\s+(?:para\s+tratamento\s+de\s+saude|medica)\b/i.test(norm);
-  if (ehConval || ehLts) {
+  // 5. LUTO / NÚPCIAS / LICENÇA PATERNIDADE
+  const ehLuto = /\bluto\b/i.test(norm);
+  const ehNupcias = /\bnupcias?\b|\bgala\b/i.test(norm);
+  const ehLicPatern = /\blicenca\s+paternidade\b/i.test(norm);
+  if (ehLuto || ehNupcias || ehLicPatern) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
-    const qtdExplicita = extrairQuantidadeDiasExplicita(textoLimpo);
-    let datas: string[] = [];
-    if (todasDatas.length > 0) {
-      if (qtdExplicita !== null) {
-        // Quantidade explícita de dias sempre expande todos os dias consecutivos a partir da data inicial
-        datas = expandirIntervaloIso(todasDatas[0], qtdExplicita);
-      } else if (todasDatas.length > 1) {
-        // Sem número explícito de dias, preserva todo o intervalo ou lista de datas extraídas
-        datas = [...todasDatas].sort();
-      } else {
-        datas = [todasDatas[0]];
-      }
-    }
-    const codigoAf: CodigoFrequencia = ehLts && !ehConval ? 'LTS' : 'CV';
-    const prefixoObs = codigoAf === 'LTS' ? 'LTS' : 'CONVAL';
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
+    const labelBase = ehLuto ? 'LUTO' : ehNupcias ? 'NÚPCIAS' : 'LIC PATERNIDADE';
     const obsCurta =
       datas.length > 0
-        ? `${prefixoObs} ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
-        : codigoAf === 'LTS'
-          ? 'LTS'
-          : 'CONVALESCENÇA MÉDICA';
-
-    return {
-      id,
-      osNumero,
-      assunto,
-      arquivoOrigem,
-      formatoOrigem: 'ALTERACAO',
-      numeroItem,
-      textoOriginal: textoLimpo,
-      tipoEvento: 'CONVALESCENCA',
-      temImpactoPotencial: policiais.length > 0 && datas.length > 0,
-      policiais,
-      datasPrincipalIso: datas,
-      codigoSugerido: codigoAf,
-      destacarAmarelo: true,
-      observacaoCurta: obsCurta,
-    };
-  }
-
-  // 5. LUTO
-  if (/\bluto\b/i.test(norm)) {
-    const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
-    const qtdExplicita = extrairQuantidadeDiasExplicita(textoLimpo);
-    const datas =
-      todasDatas.length > 0
-        ? qtdExplicita !== null
-          ? expandirIntervaloIso(todasDatas[0], qtdExplicita)
-          : [...todasDatas].sort()
-        : [];
+        ? `${labelBase} ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
+        : labelBase;
     return {
       id,
       osNumero,
@@ -890,18 +1006,14 @@ function classificarItemNumerado(params: {
       datasPrincipalIso: datas,
       codigoSugerido: 'A',
       destacarAmarelo: true,
-      observacaoCurta: 'LUTO',
+      observacaoCurta: obsCurta,
     };
   }
 
   // 6. DISPENSA DE SERVIÇO (DS)
   if (/\bdispensa\s+(?:de\s+servi[cç]o|recompensa)\b|\bds\b/i.test(norm)) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
-    const qtdExplicita = extrairQuantidadeDiasExplicita(textoLimpo);
-    const datas =
-      todasDatas.length === 1 && qtdExplicita !== null && qtdExplicita > 1
-        ? expandirIntervaloIso(todasDatas[0], qtdExplicita)
-        : todasDatas;
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
     const obsCurta =
       datas.length > 0
         ? `DS ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
@@ -927,9 +1039,10 @@ function classificarItemNumerado(params: {
   // 7. SOBRESTAMENTO DE FÉRIAS COM SERVIÇO (ex.: OS 029 #2)
   if (/\bsobrestad|\bsobrestamento\b/i.test(norm)) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
     const obsCurta =
-      todasDatas.length > 0
-        ? `SOBRESTAMENTO ${formatarPeriodoCurtoObs(todasDatas[0], todasDatas[todasDatas.length - 1])}`
+      datas.length > 0
+        ? `SOBRESTAMENTO ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
         : 'SOBRESTAMENTO DE FÉRIAS';
     return {
       id,
@@ -940,11 +1053,51 @@ function classificarItemNumerado(params: {
       numeroItem,
       textoOriginal: textoLimpo,
       tipoEvento: 'SOBRESTAMENTO_SERVICO',
-      temImpactoPotencial: policiais.length > 0 && todasDatas.length > 0,
+      temImpactoPotencial: policiais.length > 0 && datas.length > 0,
       policiais,
-      datasPrincipalIso: todasDatas,
+      datasPrincipalIso: datas,
       codigoSugerido: codigoPorHorario || '1',
       horarioTexto,
+      observacaoCurta: obsCurta,
+    };
+  }
+
+  // 7.5 LICENÇA PRÊMIO (LP) OU FÉRIAS REGULAMENTARES EM OS (quando não é sobrestamento nem restrição médica)
+  const ehRestricaoMedicaOs = /\brestric(?:ao|oes)\b/i.test(norm);
+  const ehLicPremio =
+    /\blicenca[\s\-]+premio\b/i.test(norm) ||
+    (!ehRestricaoMedicaOs &&
+      /\blp\b/i.test(norm) &&
+      !/\blp\s*[-–\/]\s*[a-z]{2,3}\b/i.test(norm));
+  const ehFeriasGozo =
+    /\bferias\b/i.test(norm) &&
+    /\b(?:frui|fruem|goz[ao]|entra|inicia|fica(?:m)?\s+(?:\d{1,2}|[a-z]+)\s*(?:\([^)]+\)\s*)?dias?\s+de\s+ferias)\b/i.test(
+      norm
+    );
+  if (ehLicPremio || ehFeriasGozo) {
+    const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
+    const codAf: CodigoFrequencia = ehLicPremio ? 'LP' : 'F';
+    const obsCurta =
+      datas.length > 0
+        ? `${ehLicPremio ? 'LP' : 'FÉRIAS'} ${formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1])}`
+        : ehLicPremio
+          ? 'LP'
+          : 'FÉRIAS';
+    return {
+      id,
+      osNumero,
+      assunto,
+      arquivoOrigem,
+      formatoOrigem: 'ALTERACAO',
+      numeroItem,
+      textoOriginal: textoLimpo,
+      tipoEvento: 'CONVALESCENCA',
+      temImpactoPotencial: policiais.length > 0 && datas.length > 0,
+      policiais,
+      datasPrincipalIso: datas,
+      codigoSugerido: codAf,
+      destacarAmarelo: ehLicPremio,
       observacaoCurta: obsCurta,
     };
   }
@@ -957,7 +1110,7 @@ function classificarItemNumerado(params: {
   if (ehAdido || ehExcluido || ehMotoristaOficialContinuo) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
     let obsCurta = 'ALTERAÇÃO DE EFETIVO';
-    const dtInicio = todasDatas[0];
+    const dtInicio = extrairDataInicioAContarDe(textoLimpo, anoPadrao) || todasDatas[0];
     const dtObs = dtInicio ? formatarDataCurtaObs(dtInicio) : '';
     if (ehExcluido) {
       obsCurta = dtObs ? `EXCLUÍDO DO EFETIVO A CONTAR DE ${dtObs}` : 'EXCLUÍDO DO EFETIVO';
@@ -977,9 +1130,9 @@ function classificarItemNumerado(params: {
       numeroItem,
       textoOriginal: textoLimpo,
       tipoEvento: 'ADIDO_EXCLUSAO_MOTORISTA',
-      temImpactoPotencial: policiais.length > 0 && todasDatas.length > 0,
+      temImpactoPotencial: policiais.length > 0 && Boolean(dtInicio),
       policiais,
-      datasPrincipalIso: todasDatas.slice(0, 1),
+      datasPrincipalIso: dtInicio ? [dtInicio] : [],
       codigoSugerido: '',
       destacarVermelho: true,
       observacaoCurta: obsCurta,
@@ -989,11 +1142,7 @@ function classificarItemNumerado(params: {
   // 9. FOLGA MENSAL / DISPENSADO DA ESCALA (ex.: OS 027 #2, #5, #6, OS 028 #5)
   if (/\bfolga\s+mensal\b|\bfolga\s+para\b|\bdispensad[oa]s?\s+d[ao]\s+(?:escala|servi[cç]o)\b/i.test(norm)) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
-    const qtdExplicita = extrairQuantidadeDiasExplicita(textoLimpo);
-    const datas =
-      todasDatas.length === 1 && qtdExplicita !== null && qtdExplicita > 1
-        ? expandirIntervaloIso(todasDatas[0], qtdExplicita)
-        : todasDatas;
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
     const ehFolgaMensal = /\bfolga\s+mensal\b/i.test(norm);
     const periodo =
       datas.length > 0
@@ -1023,8 +1172,13 @@ function classificarItemNumerado(params: {
 
   // 10. SERVIÇO / OPERAÇÃO / INSTRUÇÃO / PASSAGEM DE COMANDO COM HORÁRIO OU ESCALA EXPLÍCITA
   const ehPassagemComando = /\bsolenidade\b|\bpassagem\s+de\s+comando\b/i.test(norm);
+  const ehServicoSemHorarioExplicito =
+    /\b(?:cumpre(?:m)?\s+(?:escala|servi[cç]o|hor[aá]rio)|dever[aá]\s+(?:cumprir|assumir)\s+(?:a\s+escala|escala|o\s+servi[cç]o|servi[cç]o|como\s+motorista)|assume(?:m)?\s+(?:o\s+)?(?:servi[cç]o|como\s+motorista)|fica\s+alterada\s+a\s+escala|escalad[oa]s?\s+(?:para|na|no|em)|concorrendo\s+[àa]\s+escala)\b/i.test(
+      norm
+    );
   const ehServicoExplicito =
     ehPassagemComando ||
+    ehServicoSemHorarioExplicito ||
     (Boolean(codigoPorHorario) &&
       /\b(?:cumpre(?:m)?|dever[aá]\s+cumprir|escalad[oa]s?|disposi[cç][aã]o|assume(?:m)?|trabalha(?:m)?|realiza(?:m)?|atua(?:m)?|presta(?:m)?)\b/i.test(
         norm
@@ -1032,14 +1186,21 @@ function classificarItemNumerado(params: {
 
   if (ehServicoExplicito) {
     const policiais = extrairPoliciaisDoTrecho(extrairTrechoSujeitos(textoLimpo));
-    if (policiais.length > 0 && todasDatas.length > 0) {
+    const datas = resolverDatasPeriodoOS(textoLimpo, todasDatas, anoPadrao);
+    if (policiais.length > 0 && datas.length > 0) {
       let obsCurta = '';
-      const periodo = formatarPeriodoCurtoObs(todasDatas[0], todasDatas[todasDatas.length - 1]);
+      const periodo = formatarPeriodoCurtoObs(datas[0], datas[datas.length - 1]);
       if (ehPassagemComando) obsCurta = `PASSAGEM DE COMANDO ${periodo}`;
       else if (/\bmuralha\s+paulista\b/i.test(norm)) obsCurta = `OP. MURALHA PAULISTA ${periodo}`;
       else if (/\binstru[cç][aã]o\b/i.test(norm)) obsCurta = `INSTRUÇÃO ${periodo}`;
       else if (/\bopera[cç][aã]o\b/i.test(norm)) obsCurta = `OPERAÇÃO ${periodo}`;
       else obsCurta = `ESCALA OS ${osNumero}`;
+
+      const ehExpedienteOuAdm =
+        ehPassagemComando ||
+        /\b(?:adm|expediente|instru[cç][aã]o|audi[eê]ncia|curso|reuni[aã]o)\b/i.test(norm);
+      const codigoDefaultServico: CodigoFrequencia =
+        codigoPorHorario || (ehExpedienteOuAdm ? '1' : '2');
 
       return {
         id,
@@ -1052,8 +1213,8 @@ function classificarItemNumerado(params: {
         tipoEvento: 'SERVICO_ESCALA',
         temImpactoPotencial: true,
         policiais,
-        datasPrincipalIso: todasDatas,
-        codigoSugerido: codigoPorHorario || '1',
+        datasPrincipalIso: datas,
+        codigoSugerido: codigoDefaultServico,
         horarioTexto,
         observacaoCurta: obsCurta,
       };
@@ -1295,9 +1456,11 @@ export function parseOrdemServicoFromPages(params: {
     }
   }
 
-  // Formato texto numerado (Alteração na Escala de Serviço)
+  // Formato texto numerado (Alteração na Escala de Serviço) + fallback para OS sem numeração
   const linhasCorpo: string[] = [];
+  const linhasAposCabecalho: string[] = [];
   let iniciouCorpo = false;
+  let passouCabecalho = false;
 
   for (const page of pages) {
     const linhas = reconstruirLinhasPagina(page, 4);
@@ -1320,21 +1483,32 @@ export function parseOrdemServicoFromPages(params: {
         continue;
       }
 
+      // Interrompe assinatura isolada em caixa alta à direita (x > 280) sem números
+      const ehAssinaturaDireita =
+        l.items.length > 0 &&
+        l.items[0].x > 280 &&
+        !/\d/.test(txt) &&
+        /^[A-ZÀ-Ý\s\.]{10,}$/.test(txt);
+
+      if (!passouCabecalho) {
+        if (/^assunto\s*:/i.test(txt) || /^refer[eê]ncia\s*:/i.test(txt)) {
+          passouCabecalho = true;
+          continue;
+        }
+      } else if (!ehAssinaturaDireita && !/^jundia[ií],?\s+\d/i.test(n)) {
+        linhasAposCabecalho.push(txt);
+      }
+
       if (!iniciouCorpo) {
         if (/^0?1\s*(?:[.\-–)]\s*|\.\s*)(?:$|[^0-9º°ª])/.test(txt)) {
           iniciouCorpo = true;
+          passouCabecalho = true;
           linhasCorpo.push(txt);
         }
         continue;
       }
 
-      // Interrompe se aparecer uma linha isolada em caixa alta de assinatura à direita (x > 280) sem números
-      if (
-        l.items.length > 0 &&
-        l.items[0].x > 280 &&
-        !/\d/.test(txt) &&
-        /^[A-ZÀ-Ý\s\.]{10,}$/.test(txt)
-      ) {
+      if (ehAssinaturaDireita) {
         continue;
       }
 
@@ -1342,9 +1516,10 @@ export function parseOrdemServicoFromPages(params: {
     }
   }
 
-  // Agrupa linhas por item numerado "1.", "2.", ..., "25." (aceita "01.", "1)", "1 -", "1.Em" ou número isolado)
+  // Agrupa linhas por item numerado "1.", "2.", ..., "25." (aceita "01.", "1)", "1 -", "1.Em", reinício em 1. ou lacuna)
   const blocosItens: Array<{ numero: string; texto: string }> = [];
   let itemAtual: { numero: string; partes: string[] } | null = null;
+  let contadorReinicios = 0;
 
   for (const linha of linhasCorpo) {
     const mNum =
@@ -1354,17 +1529,25 @@ export function parseOrdemServicoFromPages(params: {
     if (mNum) {
       const numInt = parseInt(mNum[1], 10);
       const resto = (mNum[2] || '').trim();
-      const esperadoMin = itemAtual ? parseInt(itemAtual.numero, 10) : 0;
-      const pareceNovoItemDuplicado =
-        numInt === esperadoMin &&
-        /^(?:Em\b|A\s+contar\b|Nos?\s+dias?\b|No\s+dia\b|Fica\b|De\s+\d)/i.test(resto);
+      const esperadoMin = itemAtual ? parseInt(itemAtual.numero.replace(/[^0-9]/g, ''), 10) : 0;
+      const pareceInicioFraseOS =
+        /^(?:Em\b|A\s+contar\b|A\s+partir\b|Nos?\s+dias?\b|No\s+dia\b|Fica(?:m)?\b|De\s+\d|O\s+(?:1|2|3|Sub|Ten|Sgt|Cb|Sd|Cap)|A\s+(?:1|2|3|Sub|Ten|Sgt|Cb|Sd|Cap)|Os\s+(?:Sgt|Cb|Sd|Ten))/i.test(
+          resto
+        );
+      const pareceNovoItemDuplicado = numInt === esperadoMin && pareceInicioFraseOS;
+      const pareceReinicioLista = itemAtual !== null && numInt === 1 && pareceInicioFraseOS;
       const sequenciaValida =
-        (numInt >= esperadoMin + 1 && numInt <= esperadoMin + 5) || pareceNovoItemDuplicado;
+        (numInt >= esperadoMin + 1 && numInt <= esperadoMin + 10) ||
+        pareceNovoItemDuplicado ||
+        pareceReinicioLista;
       if (sequenciaValida) {
         if (itemAtual) {
           blocosItens.push({ numero: itemAtual.numero, texto: itemAtual.partes.join(' ') });
         }
-        itemAtual = { numero: String(numInt), partes: resto ? [resto] : [] };
+        if (pareceReinicioLista) contadorReinicios++;
+        const numeroRotulo =
+          contadorReinicios > 0 ? `${numInt}.${contadorReinicios}` : String(numInt);
+        itemAtual = { numero: numeroRotulo, partes: resto ? [resto] : [] };
         continue;
       }
     }
@@ -1374,6 +1557,36 @@ export function parseOrdemServicoFromPages(params: {
   }
   if (itemAtual) {
     blocosItens.push({ numero: itemAtual.numero, texto: itemAtual.partes.join(' ') });
+  }
+
+  // Fallback para OS sem numeração ("1.", "2."): agrupa parágrafos após "Assunto:" que contenham datas ou policiais
+  if (blocosItens.length === 0 && linhasAposCabecalho.length > 0) {
+    const paragrafos: string[][] = [];
+    let atualPar: string[] = [];
+    for (const linha of linhasAposCabecalho) {
+      const iniciaNovoPar =
+        atualPar.length > 0 &&
+        /^(?:Em\s+\d|A\s+contar\s+d|A\s+partir\s+d|Nos?\s+dias?\s+\d|Fica(?:m)?\s+)/i.test(linha);
+      if (iniciaNovoPar) {
+        paragrafos.push(atualPar);
+        atualPar = [linha];
+      } else {
+        atualPar.push(linha);
+      }
+    }
+    if (atualPar.length > 0) paragrafos.push(atualPar);
+
+    let idxPar = 0;
+    for (const par of paragrafos) {
+      const textoPar = limparTextoNormalizado(par.join(' '));
+      const temPmOuData =
+        extrairPoliciaisDoTrecho(textoPar).length > 0 ||
+        extrairDatasDoTexto(textoPar, anoDetectado).length > 0;
+      if (temPmOuData) {
+        idxPar++;
+        blocosItens.push({ numero: String(idxPar), texto: textoPar });
+      }
+    }
   }
 
   const itens = blocosItens.map((bloco) =>
@@ -1480,12 +1693,21 @@ function resolverPolicialNaPrevia(
     if (!ref.nome || nomesCompativeis(ref.nome, candPorRe.nome)) {
       return { linha: candPorRe };
     }
-    // RE bateu com policial de nome completamente diferente -> rejeita o RE copiado e tenta localizar pelo nome real
+    // RE bateu com policial de nome diferente:
+    // a) Se existe outro policial na prévia com o nome citado na OS, trata como RE copiado de colega
     const matchPorNome = encontrarUnicoPorNome(ref, linhasPrevia);
     if (matchPorNome) {
       return {
         linha: matchPorNome,
         avisoTypo: `RE divergente na OS (${ref.re} ${ref.nome}) → associado por nome a ${matchPorNome.re} ${matchPorNome.nome}`,
+      };
+    }
+    // b) Se o RE NÃO apareceu duplicado em outro nome na mesma OS, trata como mesmo policial
+    //    citado por primeiro/segundo nome em vez do nome de guerra (ex.: "240732-9 Gustavo" vs "240732-9 Batista")
+    if (!resDuplicadosNoDoc?.has(ref.reBase)) {
+      return {
+        linha: candPorRe,
+        avisoTypo: `Mesmo RE (${ref.re}): nome na OS "${ref.nome}" difere de "${candPorRe.nome}" na prévia — conferir.`,
       };
     }
     return null;
@@ -1629,8 +1851,9 @@ export function avaliarItensOsContraPrevia(params: {
   ano: number;
   extracoes?: ResultadoExtracaoPdf[];
   codigosOverride?: Record<string, CodigoFrequencia>;
+  diasOverride?: Record<string, number>;
 }): AvaliacaoItemOS[] {
-  const { itens, linhasPreviaBase, decisoes, mes, ano, extracoes, codigosOverride } = params;
+  const { itens, linhasPreviaBase, decisoes, mes, ano, extracoes, codigosOverride, diasOverride } = params;
   const totalDiasMes = diasNoMes(mes, ano);
   const ultimoDiaMesIso = formatarIso(ano, mes, totalDiasMes);
 
@@ -1660,21 +1883,64 @@ export function avaliarItensOsContraPrevia(params: {
 
   const escaparRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  return itens.map((item) => {
-    const status: StatusAprovacaoOS = decisoes[item.id] ?? 'pendente';
+  return itens.map((itemOriginal) => {
+    const status: StatusAprovacaoOS = decisoes[itemOriginal.id] ?? 'pendente';
     const avisos: string[] = [];
 
-    // Re-expande automaticamente dias de Convalescença / Luto / DS caso o texto indique quantidade explícita de dias
-    // (também corrige itens antigos já salvos no navegador sem exigir re-upload do PDF)
-    let datasPrincipalEfetivas = [...(item.datasPrincipalIso || [])];
+    // Autocorrije itens antigos já salvos no navegador caso a redação traga Convalescença/LTS/Atestado/Férias/LP
+    // ou quantidade explícita de dias ("02 (dois) dias a contar de ...") sem exigir re-upload do PDF.
+    let item = itemOriginal;
     if (
-      (item.tipoEvento === 'CONVALESCENCA' || item.tipoEvento === 'LUTO' || item.tipoEvento === 'DS') &&
-      datasPrincipalEfetivas.length > 0
+      itemOriginal.formatoOrigem === 'ALTERACAO' &&
+      itemOriginal.tipoEvento === 'INFORMATIVO' &&
+      itemOriginal.textoOriginal
     ) {
-      const qtdTexto = extrairQuantidadeDiasExplicita(item.textoOriginal || '');
-      if (qtdTexto !== null && qtdTexto > datasPrincipalEfetivas.length) {
-        datasPrincipalEfetivas = expandirIntervaloIso(datasPrincipalEfetivas[0], qtdTexto);
+      const reclass = classificarItemNumerado({
+        numeroItem: itemOriginal.numeroItem,
+        textoOriginal: itemOriginal.textoOriginal,
+        osNumero: itemOriginal.osNumero,
+        assunto: itemOriginal.assunto,
+        arquivoOrigem: itemOriginal.arquivoOrigem,
+        anoPadrao: ano,
+      });
+      if (reclass.tipoEvento !== 'INFORMATIVO') {
+        item = { ...reclass, id: itemOriginal.id };
       }
+    }
+
+    // Resolve sempre a quantidade exata de dias do texto (e respeita eventual ajuste manual de qtd. de dias)
+    let datasPrincipalEfetivas = [...(item.datasPrincipalIso || [])];
+    const aceitaExpansaoDias =
+      item.tipoEvento === 'CONVALESCENCA' ||
+      item.tipoEvento === 'LUTO' ||
+      item.tipoEvento === 'DS' ||
+      item.tipoEvento === 'FOLGA_DISPENSA' ||
+      item.tipoEvento === 'SOBRESTAMENTO_SERVICO' ||
+      item.tipoEvento === 'SERVICO_ESCALA';
+
+    if (aceitaExpansaoDias) {
+      const datasTexto = extrairDatasDoTexto(item.textoOriginal || '', ano);
+      const baseDatas = datasPrincipalEfetivas.length > 0 ? datasPrincipalEfetivas : datasTexto;
+      const overrideQtd = diasOverride?.[item.id];
+      if (overrideQtd !== undefined && overrideQtd >= 1 && baseDatas.length > 0) {
+        const inicioOv =
+          extrairDataInicioAContarDe(item.textoOriginal || '', ano) || baseDatas[0];
+        datasPrincipalEfetivas = expandirIntervaloIso(inicioOv, overrideQtd);
+      } else if (baseDatas.length > 0) {
+        const qtdTexto = extrairQuantidadeDiasExplicita(item.textoOriginal || '');
+        const fimMarcado = extrairDataTerminoExplicita(item.textoOriginal || '', ano);
+        if (qtdTexto !== null || fimMarcado) {
+          datasPrincipalEfetivas = resolverDatasPeriodoOS(
+            item.textoOriginal || '',
+            baseDatas,
+            ano
+          );
+        }
+      }
+    }
+
+    if (datasPrincipalEfetivas.length > 0) {
+      item = { ...item, datasPrincipalIso: datasPrincipalEfetivas };
     }
 
     // 1. Verifica relevância temporal para o mês/ano ativo
@@ -1705,73 +1971,94 @@ export function avaliarItensOsContraPrevia(params: {
     }
 
     // 2. Resolve policiais contra o efetivo do pelotão ativo
+    // - policiaisSujeitosMap: sujeitos principais que recebem alteração automática na célula
+    // - policiaisCasadosMap: TODOS os policiais da prévia ativa citados em qualquer parte do item (para conferência 100% completa)
     const resDupDoc = resDuplicadosPorOs.get(item.osNumero);
     const ehItemTroca = item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO';
+    const policiaisSujeitosMap = new Map<string, { linha: LinhaFrequenciaMensal; avisoTypo?: string }>();
     const policiaisCasadosMap = new Map<string, { linha: LinhaFrequenciaMensal; avisoTypo?: string }>();
-    const resolver = (ref?: PolicialRefOS) => {
+    const resolverNoMapa = (
+      ref: PolicialRefOS | undefined,
+      incluirComoSujeito: boolean
+    ) => {
       if (!ref) return null;
       const res = resolverPolicialNaPrevia(ref, linhasPreviaBase, resDupDoc, ehItemTroca);
       if (res) {
-        if (!policiaisCasadosMap.has(res.linha.reBase)) {
+        const jaCasado = policiaisCasadosMap.has(res.linha.reBase);
+        if (!jaCasado) {
           policiaisCasadosMap.set(res.linha.reBase, res);
+          if (res.avisoTypo && !avisos.includes(res.avisoTypo)) {
+            avisos.push(res.avisoTypo);
+          }
         }
-        if (res.avisoTypo && !avisos.includes(res.avisoTypo)) {
-          avisos.push(res.avisoTypo);
+        if (incluirComoSujeito && !policiaisSujeitosMap.has(res.linha.reBase)) {
+          policiaisSujeitosMap.set(res.linha.reBase, res);
         }
       }
       return res?.linha || null;
     };
 
-    // Re-extrai policiais do texto normalizado para resgatar eventuais PMs não capturados em itens salvos anteriormente
+    // Re-extrai policiais do texto normalizado (sujeitos e texto integral) para resgatar eventuais PMs não capturados antes
+    const textoCompletoLimpo = limparTextoNormalizado(item.textoOriginal || '');
     const trechoSujeitoLimpo = limparTextoNormalizado(
       item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO' || item.tipoEvento === 'INFORMATIVO'
         ? item.textoOriginal
         : extrairTrechoSujeitos(item.textoOriginal)
     );
     const policiaisReextraidos = extrairPoliciaisDoTrecho(trechoSujeitoLimpo);
+    const policiaisTextoCompleto =
+      textoCompletoLimpo && textoCompletoLimpo !== trechoSujeitoLimpo
+        ? extrairPoliciaisDoTrecho(textoCompletoLimpo)
+        : [];
 
-    let linhaA = resolver(item.pmA);
-    let linhaB = resolver(item.pmB);
+    let linhaA = resolverNoMapa(item.pmA, true);
+    let linhaB = resolverNoMapa(item.pmB, true);
     for (const pm of item.policiais || []) {
-      resolver(pm);
+      resolverNoMapa(pm, true);
     }
     for (const pm of policiaisReextraidos) {
-      const resolved = resolver(pm);
+      const resolved = resolverNoMapa(pm, true);
       if ((item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO') && resolved) {
         if (!linhaA) linhaA = resolved;
         else if (!linhaB && resolved.reBase !== linhaA.reBase) linhaB = resolved;
       }
     }
 
-    // Resgate direto contra a prévia ativa: se algum policial da prévia foi citado no trecho de sujeitos
-    // pelo RE exato (com ou sem dígito/ponto) ou pelo nome de guerra exato sem ter sido capturado pelo regex de patente
-    if (trechoSujeitoLimpo) {
-      const trechoNorm = normNome(trechoSujeitoLimpo);
-      const trechoSemPontos = trechoSujeitoLimpo.replace(/(\d{2,3})\.(\d{3})/g, '$1$2');
+    // Função auxiliar de resgate direto contra a prévia ativa (RE exato 6 dígitos ou nome de guerra único)
+    const resgatarDiretoNoTrecho = (trecho: string, incluirComoSujeito: boolean) => {
+      if (!trecho) return;
+      const trechoNorm = normNome(trecho);
+      const trechoSemPontos = trecho.replace(/(\d{2,3})\.(\d{3})/g, '$1$2');
       for (const l of linhasPreviaBase) {
-        if (policiaisCasadosMap.has(l.reBase)) continue;
-        // A) RE numérico exato (6 dígitos) presente no texto
+        if (incluirComoSujeito ? policiaisSujeitosMap.has(l.reBase) : policiaisCasadosMap.has(l.reBase)) {
+          continue;
+        }
         const reBase6 = l.reBase;
         const reSemZero = chaveReSemZeros(reBase6);
+
+        // A) RE numérico exato (6 dígitos) presente no texto (exceto se o RE foi copiado em nomes distintos na mesma OS)
         const temReNoTexto =
           (reBase6.length >= 5 && new RegExp(`(?<!\\d)${escaparRegex(reBase6)}(?!\\d)`).test(trechoSemPontos)) ||
           (reSemZero.length >= 5 && new RegExp(`(?<!\\d)${escaparRegex(reSemZero)}-[\\dA-Za-z]`).test(trechoSemPontos));
 
-        if (temReNoTexto) {
-          policiaisCasadosMap.set(l.reBase, { linha: l });
-          if (item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO') {
+        if (temReNoTexto && !resDupDoc?.has(reBase6)) {
+          const entry = { linha: l };
+          if (!policiaisCasadosMap.has(l.reBase)) policiaisCasadosMap.set(l.reBase, entry);
+          if (incluirComoSujeito && !policiaisSujeitosMap.has(l.reBase)) {
+            policiaisSujeitosMap.set(l.reBase, entry);
+          }
+          if (incluirComoSujeito && (item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO')) {
             if (!linhaA) linhaA = l;
             else if (!linhaB && l.reBase !== linhaA.reBase) linhaB = l;
           }
           continue;
         }
 
-        // B) Nome de guerra único na prévia citado no trecho de sujeitos (somente se não houver outro RE diferente colado a ele)
+        // B) Nome de guerra único na prévia citado no trecho (somente se não houver outro RE diferente colado a ele)
         const nomeNorm = normNome(l.nome);
         if (nomeNorm.length >= 4 && !STOP_PALAVRAS_NOME.has(nomeNorm)) {
           const reNomeWord = new RegExp(`(?:^|\\s)${escaparRegex(nomeNorm)}(?:$|\\s)`);
           if (reNomeWord.test(trechoNorm)) {
-            // Verifica se esse nome já aparece associado a um RE explicitamente diferente de outro pelotão
             const reOutroPm = new RegExp(
               `\\b(\\d{5,6})-[\\dA-Za-z]\\s+[^,.;]{0,25}?${escaparRegex(l.nome.split(' ')[0])}`,
               'i'
@@ -1782,8 +2069,12 @@ export function avaliarItensOsContraPrevia(params: {
             }
             const mesmoNomeNaPrevia = linhasPreviaBase.filter((x) => normNome(x.nome) === nomeNorm);
             if (mesmoNomeNaPrevia.length === 1) {
-              policiaisCasadosMap.set(l.reBase, { linha: l });
-              if (item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO') {
+              const entry = { linha: l };
+              if (!policiaisCasadosMap.has(l.reBase)) policiaisCasadosMap.set(l.reBase, entry);
+              if (incluirComoSujeito && !policiaisSujeitosMap.has(l.reBase)) {
+                policiaisSujeitosMap.set(l.reBase, entry);
+              }
+              if (incluirComoSujeito && (item.tipoEvento === 'TROCA' || item.tipoEvento === 'INVERSAO')) {
                 if (!linhaA) linhaA = l;
                 else if (!linhaB && l.reBase !== linhaA.reBase) linhaB = l;
               }
@@ -1791,6 +2082,17 @@ export function avaliarItensOsContraPrevia(params: {
           }
         }
       }
+    };
+
+    // 2.A Resgate direto nos sujeitos principais
+    resgatarDiretoNoTrecho(trechoSujeitoLimpo, true);
+
+    // 2.B Resgate integral no texto completo (para garantir que NENHUM PM da prévia citado na OS fique invisível)
+    for (const pm of policiaisTextoCompleto) {
+      resolverNoMapa(pm, false);
+    }
+    if (textoCompletoLimpo && textoCompletoLimpo !== trechoSujeitoLimpo) {
+      resgatarDiretoNoTrecho(textoCompletoLimpo, false);
     }
 
     const policiaisCasados = Array.from(policiaisCasadosMap.values()).map((v) => ({
@@ -1813,6 +2115,7 @@ export function avaliarItensOsContraPrevia(params: {
 
     // 3. Simula alterações de célula no mês atual
     const alteracoes: AlteracaoDiaOS[] = [];
+    const alteracoesChaves = new Set<string>();
     const detalheBase = `OS ${item.osNumero} (Item ${item.numeroItem}): ${item.textoOriginal}`;
 
     const pushAlteracao = (
@@ -1827,6 +2130,8 @@ export function avaliarItensOsContraPrevia(params: {
         sortKeyObs?: string;
       }
     ) => {
+      const chavePmDia = `${linha.reBase}_${dia}`;
+      if (alteracoesChaves.has(chavePmDia)) return;
       const chaveOverride = `${item.id}_${linha.reBase}_${dia}`;
       const temOverride = codigosOverride !== undefined && codigosOverride[chaveOverride] !== undefined;
       const codigoDepois = temOverride ? codigosOverride[chaveOverride] : codigoPadraoDepois;
@@ -1846,6 +2151,7 @@ export function avaliarItensOsContraPrevia(params: {
         : opts?.destacarAmarelo;
       const vermelhoFinal = temOverride ? false : opts?.destacarVermelho;
 
+      alteracoesChaves.add(chavePmDia);
       alteracoes.push({
         reBase: linha.reBase,
         policialLabel: labelPolicial(linha),
@@ -1928,6 +2234,11 @@ export function avaliarItensOsContraPrevia(params: {
             });
           }
         }
+        if (alteracoes.length === 0 && datasParaAplicar.length > 0) {
+          avisos.push(
+            'Os dois policiais possuem o mesmo código atual na prévia nestas datas — confira se a troca já foi aplicada ou ajuste o código manualmente abaixo.'
+          );
+        }
         if (
           item.tipoEvento === 'TROCA' &&
           (item.datasCompensacaoIso || []).some((iso) => diaNoMes(iso) === null)
@@ -1993,7 +2304,7 @@ export function avaliarItensOsContraPrevia(params: {
         avisos.push('O outro policial da troca pertence a outro pelotão; aplicando apenas o ajuste do efetivo atual.');
       }
     } else if (item.tipoEvento === 'ADEQUACAO_TROCA_DIA') {
-      for (const { linha } of policiaisCasadosMap.values()) {
+      for (const { linha } of policiaisSujeitosMap.values()) {
         // Infere o código do turno que o policial deixou de cumprir no dia de folga
         let codigoTurnoRemovido: CodigoFrequencia | undefined;
         for (const iso of item.datasFolgaIso || []) {
@@ -2044,7 +2355,7 @@ export function avaliarItensOsContraPrevia(params: {
         const pIni = parseIsoDate(inicioIso);
         const diaInicioMes =
           pIni && pIni.ano === ano && pIni.mes === mes ? pIni.dia : 1;
-        for (const { linha } of policiaisCasadosMap.values()) {
+        for (const { linha } of policiaisSujeitosMap.values()) {
           // Se já está sendo escalado normalmente em dias úteis como motorista (ex.: 1 de seg a sex),
           // não sujar os sábados/domingos ('A') com alerta vermelho.
           let temTurnosAposInicio = false;
@@ -2080,9 +2391,17 @@ export function avaliarItensOsContraPrevia(params: {
       const datasForaMes = datasPrincipalEfetivas.filter((iso) => diaNoMes(iso) === null);
       const dispensaParcial =
         item.tipoEvento === 'FOLGA_DISPENSA' && ehDispensaParcialDeUmTurno(item);
+      const servicoSemHorario =
+        item.tipoEvento === 'SERVICO_ESCALA' &&
+        !item.horarioTexto &&
+        item.formatoOrigem !== 'ESCALA_EXTRAORDINARIA';
 
       if (
-        (item.tipoEvento === 'CONVALESCENCA' || item.tipoEvento === 'LUTO' || item.tipoEvento === 'DS') &&
+        (item.tipoEvento === 'CONVALESCENCA' ||
+          item.tipoEvento === 'LUTO' ||
+          item.tipoEvento === 'DS' ||
+          item.tipoEvento === 'FOLGA_DISPENSA' ||
+          item.tipoEvento === 'SOBRESTAMENTO_SERVICO') &&
         datasForaMes.length > 0 &&
         datasPrincipalEfetivas.length > 1
       ) {
@@ -2091,18 +2410,50 @@ export function avaliarItensOsContraPrevia(params: {
         );
       }
 
-      const obsEvento =
-        item.tipoEvento === 'CONVALESCENCA' && datasPrincipalEfetivas.length > 0
-          ? `${item.codigoSugerido === 'LTS' ? 'LTS' : 'CONVAL'} ${formatarPeriodoCurtoObs(
+      const periodoEfetivo =
+        datasPrincipalEfetivas.length > 0
+          ? formatarPeriodoCurtoObs(
               datasPrincipalEfetivas[0],
               datasPrincipalEfetivas[datasPrincipalEfetivas.length - 1]
-            )}`
-          : item.observacaoCurta;
+            )
+          : '';
+      const obsEvento =
+        datasPrincipalEfetivas.length > 0 && item.tipoEvento === 'CONVALESCENCA'
+          ? `${
+              item.codigoSugerido === 'LTS'
+                ? 'LTS'
+                : item.codigoSugerido === 'LP'
+                  ? 'LP'
+                  : item.codigoSugerido === 'F'
+                    ? 'FÉRIAS'
+                    : 'CONVAL'
+            } ${periodoEfetivo}`
+          : datasPrincipalEfetivas.length > 0 && item.tipoEvento === 'DS'
+            ? `DS ${periodoEfetivo}`
+            : datasPrincipalEfetivas.length > 0 && item.tipoEvento === 'LUTO'
+              ? `${
+                  /nupcia|gala/i.test(normStr(item.textoOriginal))
+                    ? 'NÚPCIAS'
+                    : /paternidade/i.test(normStr(item.textoOriginal))
+                      ? 'LIC PATERNIDADE'
+                      : 'LUTO'
+                } ${periodoEfetivo}`
+              : datasPrincipalEfetivas.length > 0 && item.tipoEvento === 'SOBRESTAMENTO_SERVICO'
+                ? `SOBRESTAMENTO ${periodoEfetivo}`
+                : item.observacaoCurta;
 
-      for (const { linha } of policiaisCasadosMap.values()) {
+      let sugeriuServicoSemHorario = false;
+      for (const { linha } of policiaisSujeitosMap.values()) {
         for (const iso of datasNoMes) {
           const d = diaNoMes(iso);
           if (!d) continue;
+          const chaveOverride = `${item.id}_${linha.reBase}_${d}`;
+          const temOverride = codigosOverride !== undefined && codigosOverride[chaveOverride] !== undefined;
+          // Quando a OS escala o PM sem informar horário exato, não sobrescreve quem já está de serviço na prévia
+          // (aplica sugestão apenas em quem está de folga 'A' ou em branco '')
+          if (servicoSemHorario && !temOverride && ehCodigoServico(linha.dias[d])) {
+            continue;
+          }
           let codNovo = item.codigoSugerido;
           // Se o policial estava de dobra (cód. '3' = Diurno + Noturno) e foi dispensado de apenas 1 turno específico,
           // reduz 3 -> 2 em vez de zerar o dia inteiro para 'A'!
@@ -2112,6 +2463,9 @@ export function avaliarItensOsContraPrevia(params: {
               `Dobra no dia ${formatarDataBr(iso)} (cód. 3): dispensa parcial de 1 turno altera 3 → 2 (preserva o outro turno).`
             );
           }
+          if (servicoSemHorario && !temOverride && linha.dias[d] !== codNovo) {
+            sugeriuServicoSemHorario = true;
+          }
           pushAlteracao(linha, d, iso, codNovo, {
             destacarAmarelo: Boolean(item.destacarAmarelo),
             destacarVermelho: Boolean(item.destacarVermelho),
@@ -2119,6 +2473,34 @@ export function avaliarItensOsContraPrevia(params: {
             sortKeyObs: datasNoMes[0],
           });
         }
+      }
+      if (sugeriuServicoSemHorario) {
+        avisos.push(
+          `OS sem horário explícito: sugerido código "${item.codigoSugerido}" para policiais em folga/vazio (ajuste no seletor se necessário).`
+        );
+      }
+    }
+
+    // 3.5 Aplica eventuais ajustes manuais (codigosOverride) em qualquer policial da prévia citado no item
+    // (inclusive em itens informativos, trocas com códigos iguais ou colegas secundários)
+    if (codigosOverride) {
+      const prefixoItem = `${item.id}_`;
+      for (const [chave, codManual] of Object.entries(codigosOverride)) {
+        if (!chave.startsWith(prefixoItem)) continue;
+        const resto = chave.slice(prefixoItem.length);
+        const lastUnderscore = resto.lastIndexOf('_');
+        if (lastUnderscore <= 0) continue;
+        const reBaseOv = resto.slice(0, lastUnderscore);
+        const diaOv = parseInt(resto.slice(lastUnderscore + 1), 10);
+        if (Number.isNaN(diaOv) || diaOv < 1 || diaOv > totalDiasMes) continue;
+        const entryPm = policiaisCasadosMap.get(reBaseOv);
+        if (!entryPm) continue;
+        const dataIsoOv = formatarIso(ano, mes, diaOv);
+        if (!dataIsoOv) continue;
+        pushAlteracao(entryPm.linha, diaOv, dataIsoOv, codManual, {
+          observacao: item.observacaoCurta || `OS ${item.osNumero}`,
+          sortKeyObs: dataIsoOv,
+        });
       }
     }
 

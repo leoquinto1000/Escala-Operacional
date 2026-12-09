@@ -1008,6 +1008,28 @@ export function consolidarFrequenciaMensal(
       const reBase = resolverReBase(af.re, af.nome);
       if (!ativosMap.has(reBase)) continue;
 
+      // Proteção defensiva: códigos compostos de restrição médica (ex.: "LP - OU - SP") nunca são Licença-Prêmio
+      const tipoAfNorm = (af.tipoDescricao || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+      if (
+        af.categoria === 'LP' &&
+        !tipoAfNorm.includes('licenca') &&
+        /^[a-z]{2,3}(?:\s*[-–\/,;]\s*[a-z]{2,3})+$/.test(tipoAfNorm)
+      ) {
+        if (af.dataInicioIso) {
+          const lista = restricoesPorPm.get(reBase) || [];
+          if (!lista.includes(af.dataInicioIso)) {
+            lista.push(af.dataInicioIso);
+            lista.sort();
+          }
+          restricoesPorPm.set(reBase, lista);
+        }
+        continue;
+      }
+
       if (af.categoria === 'SOBRESTAMENTO') {
         const sKey = `${reBase}|${af.dataInicioIso}|${af.dataTerminoIso}|${af.terminoIndeterminado ? 'IND' : 'DEF'}`;
         if (sobrDedup.has(sKey)) continue;

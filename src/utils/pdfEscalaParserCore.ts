@@ -397,6 +397,17 @@ function classificarCategoriaAfastamento(
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
+  const ehSecaoRestricao = secaoAtual === 'RESTRICAO';
+  // Códigos compostos de restrição médica (ex.: "LP - OU - SP", "SN - LP", "LP/OU/SP") nunca são Licença-Prêmio/DS/CV/FS
+  const ehListaCodigosRestricao =
+    /^[a-z]{2,3}(?:\s*[-–\/,;]\s*[a-z]{2,3})+$/.test(norm.trim()) &&
+    !norm.includes('ferias') &&
+    !norm.includes('luto') &&
+    !norm.includes('lts');
+  if (ehListaCodigosRestricao) {
+    return 'OUTRO';
+  }
+
   // Gozo/retomada de saldo de férias sobrestadas com início e término definidos (ex.: "Férias (05 dias) sobrestadas 11/05 a 15/05").
   // Quando for 1 dia pontual ("Férias Sobrestadas (01 dias)" ou Início === Término), trata-se de SOBRESTAMENTO (ex.: Eleições).
   const ehUmDiaSobrest = mesmoDia || /\b0?1\s*(?:\(\s*um\s*\)\s*)?dias?\b/.test(norm);
@@ -405,7 +416,12 @@ function classificarCategoriaAfastamento(
   }
   if (norm.includes('sobrest')) return 'SOBRESTAMENTO';
   if (norm.includes('ferias')) return 'FERIAS';
-  if (norm.includes('licenca premio') || norm.includes('licenca-premio') || /\blp\b/.test(norm)) {
+  // Na seção de Restrição Médica, a sigla "LP" significa restrição médica (Longa Permanência), NUNCA Licença-Prêmio
+  if (
+    norm.includes('licenca premio') ||
+    norm.includes('licenca-premio') ||
+    (!ehSecaoRestricao && /\blp\b/.test(norm))
+  ) {
     return 'LP';
   }
   if (norm.includes('patern')) return 'LIC_PATERNIDADE';
@@ -413,14 +429,14 @@ function classificarCategoriaAfastamento(
     return 'NUPCIAS';
   }
   if (norm.includes('lts') || norm.includes('tratamento de saude')) return 'LTS';
-  if (norm.includes('convalesc') || norm.includes('conval') || /\bcv\b/.test(norm)) {
+  if (norm.includes('convalesc') || norm.includes('conval') || (!ehSecaoRestricao && /\bcv\b/.test(norm))) {
     return 'CONVALESCENCA';
   }
   if (norm.includes('luto')) return 'LUTO';
-  if (norm.includes('dispensa') || /\bds\b/.test(norm)) return 'DS';
+  if (norm.includes('dispensa') || (!ehSecaoRestricao && /\bds\b/.test(norm))) return 'DS';
   if (norm.includes('folga') || norm.includes('compensac')) return 'FOLGA';
   if (norm.includes('disposi')) return 'DISPOSICAO';
-  if (norm.includes('falta') || /\bfs\b/.test(norm)) return 'FS';
+  if (norm.includes('falta') || (!ehSecaoRestricao && /\bfs\b/.test(norm))) return 'FS';
   if (norm.includes('paapm')) return 'PAAPM';
   if (norm.includes('diaria') || norm.includes('diligencia')) return 'DIARIA_DILIGENCIA';
   if (norm.includes('cep')) return 'CURSO_LONGO';
@@ -1098,12 +1114,12 @@ export function parseEscalaFromPages(params: {
       if (secaoAtual === 'RESTRICAO') {
         const catRest = classificarCategoriaAfastamento(
           parsedRow.tipo,
-          'MEDICOS',
+          'RESTRICAO',
           parsedRow.terminoIndeterminado,
           mesmoDiaRow
         );
-        // Se um afastamento real (ex.: Convalescença ou LTS) foi digitado por engano no quadro de Restrição Médica,
-        // registrar em afastamentosPagina2 para que sobreponha a Página 1 e gere destaque/observação corretamente.
+        // Se um afastamento real escrito por extenso (ex.: Convalescença ou LTS) foi digitado por engano no quadro de Restrição Médica,
+        // registrar em afastamentosPagina2. Siglas de restrição médica como "LP", "LP - OU - SP", "SN" ficam sempre em restricoesMedicas.
         if (
           catRest === 'CONVALESCENCA' ||
           catRest === 'LTS' ||

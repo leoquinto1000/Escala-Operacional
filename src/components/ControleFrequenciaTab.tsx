@@ -69,6 +69,7 @@ const STORAGE_KEY_SIPA = 'bprv_frequencia_sipa_v1';
 const STORAGE_KEY_OS_ITENS = 'bprv_frequencia_os_itens_v1';
 const STORAGE_KEY_OS_DECISOES = 'bprv_frequencia_os_decisoes_v1';
 const STORAGE_KEY_OS_OVERRIDES = 'bprv_frequencia_os_overrides_v1';
+const STORAGE_KEY_OS_DIAS_OVERRIDES = 'bprv_frequencia_os_dias_overrides_v1';
 
 const OPCOES_TIPO_EXTRA: Array<{ value: TipoLancamentoExtra; label: string }> = [
   { value: 'DIARIA_DILIGENCIA', label: '0 — Diária Diligência (aplica 0 na célula e grava na Observação)' },
@@ -180,6 +181,17 @@ function carregarOverridesOsSalvos(): Record<string, CodigoFrequencia> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, CodigoFrequencia>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function carregarDiasOverridesOsSalvos(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_OS_DIAS_OVERRIDES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
   } catch {
     return {};
   }
@@ -330,6 +342,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     useState<Record<string, StatusAprovacaoOS>>(carregarDecisoesOsSalvas);
   const [codigosOverrideOS, setCodigosOverrideOS] =
     useState<Record<string, CodigoFrequencia>>(carregarOverridesOsSalvos);
+  const [diasOverrideOS, setDiasOverrideOS] =
+    useState<Record<string, number>>(carregarDiasOverridesOsSalvos);
   const [carregandoOS, setCarregandoOS] = useState(false);
   const [filtroRapidoPrevia, setFiltroRapidoPrevia] = useState<'todos' | 'dd' | 'os' | 'alerta'>('todos');
   const [focoPoliciaisPrevia, setFocoPoliciaisPrevia] = useState<{ reBases: string[]; label: string } | null>(null);
@@ -456,8 +470,18 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         ano,
         extracoes: extracoesConcluidas,
         codigosOverride: codigosOverrideOS,
+        diasOverride: diasOverrideOS,
       }),
-    [itensOS, consolidadoPreOs.linhas, decisoesOS, mes, ano, extracoesConcluidas, codigosOverrideOS]
+    [
+      itensOS,
+      consolidadoPreOs.linhas,
+      decisoesOS,
+      mes,
+      ano,
+      extracoesConcluidas,
+      codigosOverrideOS,
+      diasOverrideOS,
+    ]
   );
 
   const alteracoesOsAprovadas = useMemo(() => {
@@ -549,6 +573,14 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const salvarOverridesOsStorage = (mapa: Record<string, CodigoFrequencia>) => {
     try {
       localStorage.setItem(STORAGE_KEY_OS_OVERRIDES, JSON.stringify(mapa));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarDiasOverridesOsStorage = (mapa: Record<string, number>) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_OS_DIAS_OVERRIDES, JSON.stringify(mapa));
     } catch {
       // ignore storage quota errors
     }
@@ -800,6 +832,23 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     });
   };
 
+  const handleAlterarDiasOverrideOS = (itemId: string, qtdDias: number | undefined) => {
+    setDiasOverrideOS((prev) => {
+      const next = { ...prev };
+      if (qtdDias === undefined || qtdDias < 1) {
+        delete next[itemId];
+      } else {
+        next[itemId] = Math.max(1, Math.min(60, Math.round(qtdDias)));
+      }
+      salvarDiasOverridesOsStorage(next);
+      return next;
+    });
+    const av = avaliacoesOS.find((a) => a.item.id === itemId);
+    if (av && av.policiaisCasados.length > 0) {
+      limparObsManuaisParaRes(av.policiaisCasados.map((p) => p.reBase));
+    }
+  };
+
   const handleDecidirItemOS = (itemId: string, decisao: StatusAprovacaoOS) => {
     setDecisoesOS((prev) => {
       const next = { ...prev, [itemId]: decisao };
@@ -884,6 +933,12 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       salvarOverridesOsStorage(next);
       return next;
     });
+    setDiasOverrideOS((prev) => {
+      const next = { ...prev };
+      for (const id of removidosIds) delete next[id];
+      salvarDiasOverridesOsStorage(next);
+      return next;
+    });
     onNotificar(`Ordem de Serviço "${arquivoNome}" removida da fila.`);
   };
 
@@ -891,9 +946,11 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     setItensOS([]);
     setDecisoesOS({});
     setCodigosOverrideOS({});
+    setDiasOverrideOS({});
     salvarItensOsStorage([]);
     salvarDecisoesOsStorage({});
     salvarOverridesOsStorage({});
+    salvarDiasOverridesOsStorage({});
     onNotificar('Fila de Ordens de Serviço limpa.');
   };
 
@@ -1932,6 +1989,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         carregandoOS={carregandoOS}
         codigosOverrideOS={codigosOverrideOS}
         onAlterarCodigoOverrideOS={handleAlterarCodigoOverrideOS}
+        diasOverrideOS={diasOverrideOS}
+        onAlterarDiasOverrideOS={handleAlterarDiasOverrideOS}
         onImportarOS={handleImportarOS}
         onAdicionarOsManual={handleAdicionarOsManual}
         onDecidirItemOS={handleDecidirItemOS}

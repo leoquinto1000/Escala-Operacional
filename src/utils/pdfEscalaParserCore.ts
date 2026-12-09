@@ -45,7 +45,7 @@ const RANK_PATTERN =
 const RE_PATTERN = '(\\d{2,3}\\.?\\d{3}\\s*-\\s*[0-9A-Za-z]|\\d{5,6}-[0-9A-Za-z])';
 
 const PM_REGEX_GLOBAL = new RegExp(
-  `(${RANK_PATTERN})\\s*(?:(?:\\d[º°ª]?\\s*Cl?|2Cl?)\\s*)?PM(?:\\s*\\d[º°ª]?\\s*Cl?|\\s*2Cl?)?\\s+${RE_PATTERN}\\s+([A-Za-zÀ-ÿ0-9.'-]+(?:\\s+[A-Za-zÀ-ÿ0-9.'-]+){0,3})`,
+  `(${RANK_PATTERN})\\s*(?:(?:\\d[º°ª]?\\s*Cl?|2Cl?)\\s*)?PM(?:\\s*\\d[º°ª]?\\s*Cl?|\\s*2Cl?)?\\s+${RE_PATTERN}\\s+([A-Za-zÀ-ÿ0-9.'-]+(?:(?!\\s+(?:(?:e|o|a|com)\\s+){0,2}(?:${RANK_PATTERN})\\s*(?:(?:\\d[º°ª]?\\s*Cl?|2Cl?)\\s*)?PM\\b)\\s+[A-Za-zÀ-ÿ0-9.'-]+){0,3})`,
   'gi'
 );
 
@@ -342,7 +342,7 @@ function extrairPoliciaisTexto(texto: string): PolicialIdentificacao[] {
     let nomeBruto = m[3];
     nomeBruto = nomeBruto
       .replace(
-        /\s+(?:troca|inverte|fica|permanece|cumpre|participa|participam|se|e|a|o|com|adido|adida|em|no|na|nos|nas|à)\b.*$/i,
+        /\s+(?:troca|inverte|trabalha|fica|permanece|cumpre|participa|participam|se|e|a|o|com|adido|adida|em|no|na|nos|nas|à)\b.*$/i,
         ''
       )
       .trim();
@@ -358,18 +358,49 @@ function extrairPoliciaisTexto(texto: string): PolicialIdentificacao[] {
   return encontrados;
 }
 
+function extrairPoliciaisTextoFlexivel(texto: string): PolicialIdentificacao[] {
+  const encontrados: PolicialIdentificacao[] = [];
+  const regex = new RegExp(
+    `(${RANK_PATTERN})\\s*(?:(?:\\d[º°ª]?\\s*Cl?|2Cl?)\\s*)?PM(?:\\s*\\d[º°ª]?\\s*Cl?|\\s*2Cl?)?\\s+(?:${RE_PATTERN}\\s+)?([A-Za-zÀ-ÿ.'-]+(?:\\s+[A-Za-zÀ-ÿ.'-]+){0,2})`,
+    'gi'
+  );
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(texto)) !== null) {
+    let nomeBruto = m[3];
+    nomeBruto = nomeBruto
+      .replace(/[,;:].*$/, '')
+      .replace(
+        /\s+(?:troca|inverte|trabalha|fica|permanece|cumpre|participa|participam|se|e|a|o|com|adido|adida|em|no|na|nos|nas|à|para|pelo|pela)\b.*$/i,
+        ''
+      )
+      .trim();
+    const nome = limparNomeGuerra(nomeBruto);
+    if (nome && nome.length >= 2) {
+      encontrados.push({
+        postoGrad: normalizarPosto(m[1]),
+        re: m[2] ? normalizarRePdf(m[2]) : '',
+        nome,
+      });
+    }
+  }
+  return encontrados;
+}
+
 function classificarCategoriaAfastamento(
   tipoRaw: string,
   secaoAtual: string,
-  terminoIndeterminado = false
+  terminoIndeterminado = false,
+  mesmoDia = false
 ): CategoriaAfastamentoPdf {
   const norm = tipoRaw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
-  // Gozo/retomada de saldo de férias sobrestadas com início e término definidos (ex.: "Férias (05 dias) sobrestadas 11/05 a 15/05")
-  if (norm.includes('ferias') && norm.includes('sobrestad') && !terminoIndeterminado) {
+  // Gozo/retomada de saldo de férias sobrestadas com início e término definidos (ex.: "Férias (05 dias) sobrestadas 11/05 a 15/05").
+  // Quando for 1 dia pontual ("Férias Sobrestadas (01 dias)" ou Início === Término), trata-se de SOBRESTAMENTO (ex.: Eleições).
+  const ehUmDiaSobrest = mesmoDia || /\b0?1\s*(?:\(\s*um\s*\)\s*)?dias?\b/.test(norm);
+  if (norm.includes('ferias') && norm.includes('sobrestad') && !terminoIndeterminado && !ehUmDiaSobrest) {
     return 'FERIAS';
   }
   if (norm.includes('sobrest')) return 'SOBRESTAMENTO';
@@ -377,7 +408,7 @@ function classificarCategoriaAfastamento(
   if (norm.includes('licenca premio') || norm.includes('licenca-premio') || /\blp\b/.test(norm)) {
     return 'LP';
   }
-  if (norm.includes('paternidade')) return 'LIC_PATERNIDADE';
+  if (norm.includes('patern')) return 'LIC_PATERNIDADE';
   if (norm.includes('nupc') || norm.includes('gala') || norm.includes('casamento')) {
     return 'NUPCIAS';
   }
@@ -387,7 +418,7 @@ function classificarCategoriaAfastamento(
   }
   if (norm.includes('luto')) return 'LUTO';
   if (norm.includes('dispensa') || /\bds\b/.test(norm)) return 'DS';
-  if (norm.includes('folga')) return 'FOLGA';
+  if (norm.includes('folga') || norm.includes('compensac')) return 'FOLGA';
   if (norm.includes('disposi')) return 'DISPOSICAO';
   if (norm.includes('falta') || /\bfs\b/.test(norm)) return 'FS';
   if (norm.includes('paapm')) return 'PAAPM';
@@ -398,6 +429,7 @@ function classificarCategoriaAfastamento(
     norm.includes('fuzil') ||
     norm.includes('sat') ||
     norm.includes('habilit') ||
+    norm.includes('habilt') ||
     norm.includes('camara tematica') ||
     norm.includes('ain') ||
     norm.includes('estagio') ||
@@ -425,23 +457,52 @@ function extrairLinhaAfastamentoFlexivel(
 
   const pms = extrairPoliciaisTexto(fullText);
 
-  const dateCells: Array<{ idx: number; x: number; iso: string }> = [];
+  const fullDateCells: Array<{ idx: number; x: number; iso: string }> = [];
+  const fallbackDateCells: Array<{ idx: number; x: number; iso: string }> = [];
   for (let i = 0; i < sorted.length; i++) {
-    const tokens = sorted[i].str.split(/\s+/);
+    const tokens = sorted[i].str.trim().split(/\s+/);
     for (const rawTk of tokens) {
       const tk = rawTk.replace(/^[()[\],.;:]+|[()[\],.;:]+$/g, '');
       if (!tk) continue;
-      const iso = parseDataBarra(tk, anoDoc) || parseDataCabecalho(tk, anoDoc);
-      if (iso) {
-        dateCells.push({ idx: i, x: sorted[i].x, iso });
+      const isoFull = parseDataBarra(tk, anoDoc);
+      if (isoFull) {
+        fullDateCells.push({ idx: i, x: sorted[i].x, iso: isoFull });
+      } else if (tokens.length === 1) {
+        // Aceitar data curta/cabeçalho apenas em células exclusivas de data,
+        // evitando capturar datas embutidas na descrição (ex.: "Compensação 07/09").
+        const isoShort = parseDataCabecalho(tk, anoDoc);
+        if (isoShort) {
+          fallbackDateCells.push({ idx: i, x: sorted[i].x, iso: isoShort });
+        }
       }
     }
   }
+  const dateCells = fullDateCells.length > 0 ? fullDateCells : fallbackDateCells;
 
   if (dateCells.length === 0) return null;
 
-  const dataInicioIso = dateCells[0].iso;
-  const dataTerminoIso = dateCells.length >= 2 ? dateCells[dateCells.length - 1].iso : dataInicioIso;
+  let dataInicioIso = dateCells[0].iso;
+  let dataTerminoIso = dateCells.length >= 2 ? dateCells[dateCells.length - 1].iso : dataInicioIso;
+  if (dateCells.length >= 2 && dataInicioIso > dataTerminoIso) {
+    // Corrige erro de digitação no ano (ex.: Início 14/07/2027 e Término 28/07/2026)
+    const [y1, m1, d1] = dataInicioIso.split('-').map(Number);
+    const [y2, m2, d2] = dataTerminoIso.split('-').map(Number);
+    if (y1 > y2 && isValidCalendarDate(y2, m1, d1) && formatIso(y2, m1, d1) <= dataTerminoIso) {
+      dataInicioIso = formatIso(y2, m1, d1);
+    } else if (
+      y1 !== anoDoc &&
+      isValidCalendarDate(anoDoc, m1, d1) &&
+      formatIso(anoDoc, m1, d1) <= dataTerminoIso
+    ) {
+      dataInicioIso = formatIso(anoDoc, m1, d1);
+    } else if (
+      y2 !== anoDoc &&
+      isValidCalendarDate(anoDoc, m2, d2) &&
+      dataInicioIso <= formatIso(anoDoc, m2, d2)
+    ) {
+      dataTerminoIso = formatIso(anoDoc, m2, d2);
+    }
+  }
   const firstDateX = dateCells[0].x;
   const textoAposInicio = sorted
     .filter((c) => c.x > firstDateX + 2)
@@ -460,6 +521,66 @@ function extrairLinhaAfastamentoFlexivel(
 
   const nonDateCells = sorted.filter((c) => c.x < firstDateX - 2);
   if (pms.length === 0) {
+    // 1) Tentar identificar linha com Posto/Grad + PM + Nome SEM RE (ex.: "2º Sgt PM Benavides | Férias (15 dias) | 18/08/2026 | 01/09/2026")
+    const tipoInicioRegex =
+      /^(?:ferias|férias|licen|lts|conval|folga|compens|cep|eap|luto|sobrest|disp|nupc|patern|camara|câmara|hab|sat|di[aá]ria|dilig|a\s+dispos|treinament|concurso|curso|est[aá]gio|paapm|falta)/i;
+    let pmSemRe: PolicialIdentificacao | null = null;
+    let tipoSemRe = '';
+
+    if (nonDateCells.length >= 2) {
+      let acc = '';
+      let splitIdx = 0;
+      for (let i = 0; i < nonDateCells.length; i++) {
+        if (i > 0 && tipoInicioRegex.test(nonDateCells[i].str)) break;
+        acc = acc ? `${acc} ${nonDateCells[i].str}` : nonDateCells[i].str;
+        const mNoRe = acc.match(PM_NO_RE_LINE);
+        if (mNoRe) {
+          pmSemRe = {
+            postoGrad: normalizarPosto(mNoRe[1]),
+            re: '',
+            nome: limparNomeGuerra(mNoRe[2]),
+          };
+          splitIdx = i + 1;
+          if (
+            splitIdx < nonDateCells.length &&
+            nonDateCells[splitIdx].x - (nonDateCells[i].x + nonDateCells[i].w) < 8 &&
+            !tipoInicioRegex.test(nonDateCells[splitIdx].str)
+          ) {
+            pmSemRe.nome = limparNomeGuerra(`${pmSemRe.nome} ${nonDateCells[splitIdx].str}`);
+            splitIdx++;
+          }
+          break;
+        }
+      }
+      if (pmSemRe && pmSemRe.nome) {
+        tipoSemRe = nonDateCells
+          .slice(splitIdx)
+          .map((c) => c.str)
+          .join(' ')
+          .replace(/[*]+/g, '')
+          .trim();
+      }
+    }
+
+    if (pmSemRe && pmSemRe.nome && tipoSemRe) {
+      const tipoNormSemRe = tipoSemRe
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const ehUmDiaExplicito = /\b0?1\s*(?:\(\s*um\s*\)\s*)?dia\b/i.test(tipoNormSemRe);
+      const ehMedicoSemTermino =
+        dateCells.length === 1 &&
+        (tipoNormSemRe.includes('conval') || tipoNormSemRe.includes('lts'));
+      return {
+        pm: pmSemRe,
+        tipo: tipoSemRe,
+        dataInicioIso,
+        dataTerminoIso,
+        terminoIndeterminado: (temAsteriscoTermino && !ehUmDiaExplicito) || ehMedicoSemTermino,
+      };
+    }
+
+    // 2) Linha de continuação sem nome do PM repetido -> herda ultimoPm
     if (!ultimoPm) return null;
     tipoText = nonDateCells
       .map((c) => c.str)
@@ -472,7 +593,7 @@ function extrairLinhaAfastamentoFlexivel(
       .toLowerCase();
     if (
       !tipoText ||
-      !/(sobrest|ferias|licen|lts|conval|folga|cep|eap|luto|disp|nupc|patern|camara|hab|sat|disposi|falta|eleic)/.test(
+      !/(sobrest|ferias|licen|lts|conval|folga|compens|cep|eap|luto|disp|nupc|patern|camara|hab|sat|disposi|falta|eleic)/.test(
         tipoNorm
       )
     ) {
@@ -499,7 +620,7 @@ function extrairLinhaAfastamentoFlexivel(
         if (
           splitIdx < nonDateCells.length &&
           nonDateCells[splitIdx].x - (nonDateCells[i].x + nonDateCells[i].w) < 8 &&
-          !/^(ferias|férias|licen|lts|conval|folga|cep|eap|luto|sobrest|disp|nupc|camara|câmara|hab|sat|di[aá]ria|dilig|a\s+dispos)/i.test(
+          !/^(ferias|férias|licen|lts|conval|folga|compens|cep|eap|luto|sobrest|disp|nupc|patern|camara|câmara|hab|sat|di[aá]ria|dilig|a\s+dispos)/i.test(
             nonDateCells[splitIdx].str
           )
         ) {
@@ -972,25 +1093,66 @@ export function parseEscalaFromPages(params: {
 
       ultimoPmSecao = parsedRow.pm;
 
+      const mesmoDiaRow = parsedRow.dataInicioIso === parsedRow.dataTerminoIso;
+
       if (secaoAtual === 'RESTRICAO') {
-        restricoesMedicas.push({
-          postoGrad: parsedRow.pm.postoGrad,
-          re: parsedRow.pm.re,
-          nome: parsedRow.pm.nome,
-          categoria: 'OUTRO',
-          tipoDescricao: parsedRow.tipo,
-          dataInicioIso: parsedRow.dataInicioIso,
-          dataTerminoIso: parsedRow.dataTerminoIso,
-          terminoIndeterminado: parsedRow.terminoIndeterminado || undefined,
-        });
+        const catRest = classificarCategoriaAfastamento(
+          parsedRow.tipo,
+          'MEDICOS',
+          parsedRow.terminoIndeterminado,
+          mesmoDiaRow
+        );
+        // Se um afastamento real (ex.: Convalescença ou LTS) foi digitado por engano no quadro de Restrição Médica,
+        // registrar em afastamentosPagina2 para que sobreponha a Página 1 e gere destaque/observação corretamente.
+        if (
+          catRest === 'CONVALESCENCA' ||
+          catRest === 'LTS' ||
+          catRest === 'FERIAS' ||
+          catRest === 'LP' ||
+          catRest === 'DS' ||
+          catRest === 'LUTO' ||
+          catRest === 'NUPCIAS' ||
+          catRest === 'LIC_PATERNIDADE'
+        ) {
+          afastamentosPagina2.push({
+            postoGrad: parsedRow.pm.postoGrad,
+            re: parsedRow.pm.re,
+            nome: parsedRow.pm.nome,
+            categoria: catRest,
+            tipoDescricao: parsedRow.tipo,
+            dataInicioIso: parsedRow.dataInicioIso,
+            dataTerminoIso: parsedRow.dataTerminoIso,
+            terminoIndeterminado: parsedRow.terminoIndeterminado || undefined,
+          });
+        } else {
+          restricoesMedicas.push({
+            postoGrad: parsedRow.pm.postoGrad,
+            re: parsedRow.pm.re,
+            nome: parsedRow.pm.nome,
+            categoria: 'OUTRO',
+            tipoDescricao: parsedRow.tipo,
+            dataInicioIso: parsedRow.dataInicioIso,
+            dataTerminoIso: parsedRow.dataTerminoIso,
+            terminoIndeterminado: parsedRow.terminoIndeterminado || undefined,
+          });
+        }
         continue;
       }
 
       const categoria = classificarCategoriaAfastamento(
         parsedRow.tipo,
         secaoAtual,
-        parsedRow.terminoIndeterminado
+        parsedRow.terminoIndeterminado,
+        mesmoDiaRow
       );
+
+      // Se um Sobrestamento declara múltiplos dias no texto (ex.: "Sobrestamento 09 (nove) dia"),
+      // mas o Término foi digitado igual ao Início por erro de digitação (em vez de ***), tratar como Tipo B (interrupção).
+      const sobrestamentoMultiDiaMesmoDia =
+        categoria === 'SOBRESTAMENTO' &&
+        mesmoDiaRow &&
+        !parsedRow.terminoIndeterminado &&
+        /\b0?(?:[2-9]|[1-9]\d)\s*(?:\([^)]+\)\s*)?dias?\b/i.test(parsedRow.tipo);
 
       afastamentosPagina2.push({
         postoGrad: parsedRow.pm.postoGrad,
@@ -1000,7 +1162,8 @@ export function parseEscalaFromPages(params: {
         tipoDescricao: parsedRow.tipo,
         dataInicioIso: parsedRow.dataInicioIso,
         dataTerminoIso: parsedRow.dataTerminoIso,
-        terminoIndeterminado: parsedRow.terminoIndeterminado || undefined,
+        terminoIndeterminado:
+          parsedRow.terminoIndeterminado || sobrestamentoMultiDiaMesmoDia || undefined,
       });
     }
 
@@ -1020,11 +1183,11 @@ export function parseEscalaFromPages(params: {
 
     const observacoes: Array<{ numero: string; texto: string }> = [];
     for (const linha of linhasDir) {
-      const m = linha.text.match(/^(\d{1,2})\s*[-.]\s*(.+)$/);
+      const m = linha.text.match(/^\s*\**\s*(\d{1,2})\s*[-–.]\s*(.+)$/);
       if (m) {
         observacoes.push({
           numero: m[1].padStart(2, '0'),
-          texto: linha.text,
+          texto: linha.text.replace(/^\s*\*+\s*/, ''),
         });
       } else if (
         observacoes.length > 0 &&
@@ -1040,16 +1203,36 @@ export function parseEscalaFromPages(params: {
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
 
-      // Adido ao Pelotão TOR permanece ativo no pelotão (NÃO entra em adidosExternos)
+      // Adido ao Pelotão TOR permanece ativo no pelotão (NÃO entra em adidosExternos),
+      // mas registra disposição em aberto para sinalizar conferência da escala TOR nos dias sem escala na Pág. 1
       const ehAdidoTor =
         norm.includes('pelotao tor') ||
         norm.includes('pel tor') ||
-        /\badid[oa]\s+ao\s+tor\b/.test(norm);
+        /\badid[oa]s?\s+ao\s+tor\b/.test(norm);
+
+      if (ehAdidoTor && /\badid[oa]s?\b/.test(norm)) {
+        const pms = extrairPoliciaisTexto(obs.texto);
+        const datas = extrairDatasTexto(obs.texto, anoDocumento).sort();
+        if (pms.length > 0 && datas.length > 0) {
+          for (const pm of pms) {
+            afastamentosPagina2.push({
+              postoGrad: pm.postoGrad,
+              re: pm.re,
+              nome: pm.nome,
+              categoria: 'DISPOSICAO',
+              tipoDescricao: 'Adido ao Pelotão TOR',
+              dataInicioIso: datas[0],
+              dataTerminoIso: datas[0],
+              terminoIndeterminado: true,
+            });
+          }
+        }
+        continue;
+      }
 
       if (
         !ehAdidoTor &&
-        (norm.includes('adido ao') ||
-          norm.includes('adida ao') ||
+        (/\badid[oa]s?\s+ao\b/.test(norm) ||
           norm.includes('disposicao do em') ||
           norm.includes('disposicao do cprv')) &&
         (/\bem[\s/]*(?:p[\s/]*[1-6]|setcor)\b/.test(norm) || norm.includes('cprv'))
@@ -1121,16 +1304,40 @@ export function parseEscalaFromPages(params: {
         continue;
       }
 
-      if (norm.includes('troca') || norm.includes('inverte')) {
-        const pms = extrairPoliciaisTexto(obs.texto);
-        if (pms.length >= 2) {
+      const mesDocRef = datasSemanaIso[0] ? parseInt(datasSemanaIso[0].slice(5, 7), 10) : 0;
+      const corrigirAnoTypoObs = (iso: string): string => {
+        const [y, m, d] = iso.split('-').map(Number);
+        if (!y || !m || !d || y === anoDocumento || Math.abs(y - anoDocumento) !== 1) return iso;
+        const ehViradaAno =
+          (mesDocRef === 1 && m === 12 && y === anoDocumento - 1) ||
+          (mesDocRef === 12 && m === 1 && y === anoDocumento + 1);
+        if (ehViradaAno) return iso;
+        return isValidCalendarDate(anoDocumento, m, d) ? formatIso(anoDocumento, m, d) : iso;
+      };
+
+      if (
+        (norm.includes('troca') || norm.includes('inverte')) &&
+        !norm.includes('deverao ser solicitadas') &&
+        !norm.includes('antecedencia')
+      ) {
+        let pms = extrairPoliciaisTexto(obs.texto);
+        if (pms.length < 2) {
+          const flex = extrairPoliciaisTextoFlexivel(obs.texto);
+          if (flex.length > pms.length) pms = flex;
+        }
+        if (pms.length >= 1) {
           const idxComp = norm.indexOf('compensac');
           const parteTroca = idxComp >= 0 ? obs.texto.slice(0, idxComp) : obs.texto;
           const parteComp = idxComp >= 0 ? obs.texto.slice(idxComp) : '';
 
-          const datasTrocaIso = extrairDatasTexto(parteTroca, anoDocumento);
-          const datasComp = parteComp ? extrairDatasTexto(parteComp, anoDocumento) : [];
+          const datasTrocaIso = Array.from(
+            new Set(extrairDatasTexto(parteTroca, anoDocumento).map(corrigirAnoTypoObs))
+          );
+          const datasComp = Array.from(
+            new Set((parteComp ? extrairDatasTexto(parteComp, anoDocumento) : []).map(corrigirAnoTypoObs))
+          );
           const dataCompensacaoIso = datasComp[0] || undefined;
+          const datasCompensacaoIso = datasComp.length > 0 ? datasComp : undefined;
 
           if (datasTrocaIso.length > 0 || dataCompensacaoIso) {
             trocasEInversoes.push({
@@ -1138,9 +1345,10 @@ export function parseEscalaFromPages(params: {
               textoOriginal: obs.texto,
               tipo: norm.includes('inverte') ? 'INVERSAO' : 'TROCA',
               pmA: pms[0],
-              pmB: pms[1],
+              pmB: pms[1] || { postoGrad: '', re: '', nome: '(2º PM não informado no PDF)' },
               datasTrocaIso,
               dataCompensacaoIso,
+              datasCompensacaoIso,
             });
           }
         }
@@ -1156,6 +1364,7 @@ export function parseEscalaFromPages(params: {
         norm.includes('escolta') ||
         norm.includes('camara tematica') ||
         norm.includes('habilit') ||
+        norm.includes('habilt') ||
         norm.includes('diaria') ||
         norm.includes('diligencia') ||
         norm.includes('cco autoban') ||
@@ -1176,9 +1385,57 @@ export function parseEscalaFromPages(params: {
             norm.includes('expediente') ||
             norm.includes('reuniao')))
       ) {
-        const pms = extrairPoliciaisTexto(obs.texto);
+        // Quando a observação diz "motorista do [Oficial]", não capturar o oficial conduzido
+        const textoParaPms = norm.includes('motorista')
+          ? obs.texto.replace(/\bmotorista\s+d[oa]s?\b.*$/i, '')
+          : obs.texto;
+        let pms = extrairPoliciaisTexto(textoParaPms);
+        if (pms.length === 0) {
+          const allPms = extrairPoliciaisTexto(obs.texto);
+          pms = norm.includes('motorista') ? allPms.slice(0, 1) : allPms;
+        }
         const datas = extrairDatasTexto(obs.texto, anoDocumento).sort();
         if (pms.length > 0 && datas.length > 0) {
+          // Observação de motorista de oficial sem horário explícito:
+          // seja em aberto ("A contar de...") ou em período fechado ("De 09 à 15NOV..."),
+          // a carga horária diária varia (1, 2 ou A), então sinaliza para conferência em vez de forçar '1' todos os dias.
+          if (
+            norm.includes('motorista') &&
+            !horarioObs &&
+            ((norm.includes('a contar') && datas.length === 1) || datas.length >= 2)
+          ) {
+            const ehEmAberto = norm.includes('a contar') && datas.length === 1;
+            for (const pm of pms) {
+              afastamentosPagina2.push({
+                postoGrad: pm.postoGrad,
+                re: pm.re,
+                nome: pm.nome,
+                categoria: 'DISPOSICAO',
+                tipoDescricao: 'Motorista Oficial',
+                dataInicioIso: datas[0],
+                dataTerminoIso: ehEmAberto ? datas[0] : datas[datas.length - 1],
+                terminoIndeterminado: ehEmAberto || undefined,
+              });
+            }
+            continue;
+          }
+
+          // Campeonato Desportivo sem horário explícito: não gera turno operacional '1' (mantém A / turno Pág. 1 com dica visual)
+          if (norm.includes('campeonato') && !horarioObs) {
+            for (const pm of pms) {
+              afastamentosPagina2.push({
+                postoGrad: pm.postoGrad,
+                re: pm.re,
+                nome: pm.nome,
+                categoria: 'DISPOSICAO',
+                tipoDescricao: 'Campeonato Desportivo PM',
+                dataInicioIso: datas[0],
+                dataTerminoIso: datas[datas.length - 1],
+              });
+            }
+            continue;
+          }
+
           const ehDiariaDiligencia = norm.includes('diaria') || norm.includes('diligencia');
           const codigoSugerido: 0 | 1 | 2 | 3 = ehDiariaDiligencia
             ? 0

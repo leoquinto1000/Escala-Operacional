@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -25,21 +25,30 @@ import {
 } from 'lucide-react';
 import {
   CodigoFrequencia,
+  DiariaSipaRegistro,
   LancamentoExtraManual,
+  LinhaFrequenciaMensal,
+  OrdemServicoItem,
+  OrigemCelulaDia,
   RegistroPlanilhaBase,
   ResultadoExtracaoPdf,
+  StatusAprovacaoOS,
   TipoLancamentoExtra,
 } from '../types/frequencia';
 import {
+  chaveReSemZeros,
   CODIGOS_DISPONIVEIS,
   consolidarFrequenciaMensal,
   diasNoMes,
   formatarDataBr,
+  formatarPeriodoCurtoObs,
   isFimDeSemana,
+  iterarDiasNoMes,
   MESES_ABREV,
   MESES_NOMES,
   normalizarPatente,
   normalizarReBase,
+  parseIsoDate,
 } from '../utils/frequenciaEngine';
 import { parsePlanilhaBase } from '../utils/planilhaBaseParser';
 import {
@@ -48,13 +57,23 @@ import {
   exportarFrequenciaXlsx,
 } from '../utils/exportarFrequenciaXlsx';
 import { extrairEscalaPdfNoNavegador } from '../utils/pdfEscalaBrowserParser';
+import { extrairSipaNoNavegador } from '../utils/sipaDiariaBrowserParser';
+import { mesclarRegistrosSipa } from '../utils/sipaDiariaParserCore';
+import { extrairOrdemServicoPdfNoNavegador } from '../utils/ordemServicoBrowserParser';
+import { avaliarItensOsContraPrevia } from '../utils/ordemServicoParserCore';
+import { DocumentosComplementaresPanel } from './DocumentosComplementaresPanel';
 
 const STORAGE_KEY_ASSINATURAS = 'bprv_frequencia_assinaturas_v1';
 const STORAGE_KEY_EXTRAS = 'bprv_frequencia_extras_v1';
+const STORAGE_KEY_SIPA = 'bprv_frequencia_sipa_v1';
+const STORAGE_KEY_OS_ITENS = 'bprv_frequencia_os_itens_v1';
+const STORAGE_KEY_OS_DECISOES = 'bprv_frequencia_os_decisoes_v1';
+const STORAGE_KEY_OS_OVERRIDES = 'bprv_frequencia_os_overrides_v1';
 
 const OPCOES_TIPO_EXTRA: Array<{ value: TipoLancamentoExtra; label: string }> = [
+  { value: 'DIARIA_DILIGENCIA', label: '0 — Diária Diligência (aplica 0 na célula e grava na Observação)' },
   { value: '1', label: '1 — Serviço / Curso / Missão (8h a 12h: EAP, Câmara Temática, Hab. AIN, Eleição)' },
-  { value: '0', label: '0 — Diária Diligência / Serviço < 8h (0 em 1/2 DA, +1 em AA)' },
+  { value: '0', label: '0 — Serviço / Expediente Reduzido (< 8h: 0 em 1/2 DA, +1 em AA)' },
   { value: '2', label: '2 — Turno Operacional (12h a 18h)' },
   { value: '3', label: '3 — Dobra Contínua (18h a 24h)' },
   { value: 'DS', label: 'DS — Dispensa do Serviço (Fundo Amarelo, sem 1/2 DA / AA)' },
@@ -70,6 +89,7 @@ const OPCOES_TIPO_EXTRA: Array<{ value: TipoLancamentoExtra; label: string }> = 
 ];
 
 const LABEL_CURTO_TIPO_EXTRA: Record<TipoLancamentoExtra, string> = {
+  DIARIA_DILIGENCIA: '0 (Diária Dilig.)',
   '0': '0 (<8h)',
   '1': '1 (8h–12h)',
   '2': '2 (12h–18h)',
@@ -118,6 +138,50 @@ function carregarExtrasSalvos(): LancamentoExtraManual[] {
     return Array.isArray(parsed) ? (parsed as LancamentoExtraManual[]) : [];
   } catch {
     return [];
+  }
+}
+
+function carregarSipaSalvos(): DiariaSipaRegistro[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SIPA);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DiariaSipaRegistro[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function carregarItensOsSalvos(): OrdemServicoItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_OS_ITENS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OrdemServicoItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function carregarDecisoesOsSalvas(): Record<string, StatusAprovacaoOS> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_OS_DECISOES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StatusAprovacaoOS>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function carregarOverridesOsSalvos(): Record<string, CodigoFrequencia> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_OS_OVERRIDES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CodigoFrequencia>) : {};
+  } catch {
+    return {};
   }
 }
 
@@ -259,6 +323,16 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [observacoesManuais, setObservacoesManuais] = useState<Record<string, string>>({});
   const [lancamentosExtras, setLancamentosExtras] =
     useState<LancamentoExtraManual[]>(carregarExtrasSalvos);
+  const [diariasSipa, setDiariasSipa] = useState<DiariaSipaRegistro[]>(carregarSipaSalvos);
+  const [carregandoSipa, setCarregandoSipa] = useState(false);
+  const [itensOS, setItensOS] = useState<OrdemServicoItem[]>(carregarItensOsSalvos);
+  const [decisoesOS, setDecisoesOS] =
+    useState<Record<string, StatusAprovacaoOS>>(carregarDecisoesOsSalvas);
+  const [codigosOverrideOS, setCodigosOverrideOS] =
+    useState<Record<string, CodigoFrequencia>>(carregarOverridesOsSalvos);
+  const [carregandoOS, setCarregandoOS] = useState(false);
+  const [filtroRapidoPrevia, setFiltroRapidoPrevia] = useState<'todos' | 'dd' | 'os' | 'alerta'>('todos');
+  const [focoPoliciaisPrevia, setFocoPoliciaisPrevia] = useState<{ reBases: string[]; label: string } | null>(null);
 
   // Estado do formulário de Lançamento Extra (Fora da Escala PDF)
   const [painelExtrasAberto, setPainelExtrasAberto] = useState(false);
@@ -267,10 +341,21 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   const [extraReManual, setExtraReManual] = useState('');
   const [extraNomeManual, setExtraNomeManual] = useState('');
   const [extraTipo, setExtraTipo] = useState<TipoLancamentoExtra>('1');
-  const [extraDataInicio, setExtraDataInicio] = useState('');
+  const [extraDataInicio, setExtraDataInicio] = useState(
+    () => `${ano}-${String(mes).padStart(2, '0')}-01`
+  );
   const [extraDataTermino, setExtraDataTermino] = useState('');
   const [extraObservacao, setExtraObservacao] = useState('');
   const [extraSobrescrever, setExtraSobrescrever] = useState(true);
+
+  useEffect(() => {
+    const prefixoMes = `${ano}-${String(mes).padStart(2, '0')}-`;
+    if (!extraDataInicio || !extraDataInicio.startsWith(prefixoMes)) {
+      const primeiroDia = `${prefixoMes}01`;
+      setExtraDataInicio(primeiroDia);
+      setExtraDataTermino('');
+    }
+  }, [mes, ano]);
 
   const [modoLeitura, setModoLeitura] = useState<'local' | 'gemini'>('local');
   const [processando, setProcessando] = useState(false);
@@ -326,6 +411,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
 
   const inputPdfRef = useRef<HTMLInputElement | null>(null);
   const inputExcelRef = useRef<HTMLInputElement | null>(null);
+  const previaRef = useRef<HTMLDivElement | null>(null);
 
   const extracoesConcluidas = useMemo(
     () => pdfsFila.filter((p) => p.status === 'concluido' && p.extracao).map((p) => p.extracao!),
@@ -333,6 +419,74 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
   );
 
   const totalDiasMes = useMemo(() => diasNoMes(mes, ano), [mes, ano]);
+
+  const consolidadoPreOs = useMemo(
+    () =>
+      consolidarFrequenciaMensal({
+        mes,
+        ano,
+        extracoes: extracoesConcluidas,
+        planilhaBase,
+        decisoesRE,
+        novosConfirmados,
+        regrasAtivas,
+        edicoesManuais: {},
+        observacoesManuais: {},
+        lancamentosExtras,
+      }),
+    [
+      mes,
+      ano,
+      extracoesConcluidas,
+      planilhaBase,
+      decisoesRE,
+      novosConfirmados,
+      regrasAtivas,
+      lancamentosExtras,
+    ]
+  );
+
+  const avaliacoesOS = useMemo(
+    () =>
+      avaliarItensOsContraPrevia({
+        itens: itensOS,
+        linhasPreviaBase: consolidadoPreOs.linhas,
+        decisoes: decisoesOS,
+        mes,
+        ano,
+        extracoes: extracoesConcluidas,
+        codigosOverride: codigosOverrideOS,
+      }),
+    [itensOS, consolidadoPreOs.linhas, decisoesOS, mes, ano, extracoesConcluidas, codigosOverrideOS]
+  );
+
+  const alteracoesOsAprovadas = useMemo(() => {
+    const prioridadeEventoOS = (tipo: OrdemServicoItem['tipoEvento']): number => {
+      if (tipo === 'TROCA' || tipo === 'INVERSAO') return 2;
+      if (tipo === 'ADEQUACAO_TROCA_DIA') return 1;
+      return 0;
+    };
+    return avaliacoesOS
+      .filter((av) => av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'aprovada')
+      .sort((a, b) => prioridadeEventoOS(a.item.tipoEvento) - prioridadeEventoOS(b.item.tipoEvento))
+      .flatMap((av) => av.alteracoes);
+  }, [avaliacoesOS]);
+
+  const detalhesOsInformativos = useMemo(() => {
+    const lista: Array<{ reBase: string; dia: number; texto: string }> = [];
+    for (const av of avaliacoesOS) {
+      if (av.classificacao !== 'INFORMATIVO_PELOTAO') continue;
+      const texto = `OS ${av.item.osNumero} (Item ${av.item.numeroItem} • Informativo): ${av.item.textoOriginal}`;
+      for (const iso of av.item.datasPrincipalIso || []) {
+        const p = parseIsoDate(iso);
+        if (!p || p.mes !== mes || p.ano !== ano) continue;
+        for (const pm of av.policiaisCasados) {
+          lista.push({ reBase: pm.reBase, dia: p.dia, texto });
+        }
+      }
+    }
+    return lista;
+  }, [avaliacoesOS, mes, ano]);
 
   const consolidado = useMemo(
     () =>
@@ -347,6 +501,9 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         edicoesManuais,
         observacoesManuais,
         lancamentosExtras,
+        diariasSipa,
+        alteracoesOsAprovadas,
+        detalhesOsInformativos,
       }),
     [
       mes,
@@ -359,8 +516,394 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       edicoesManuais,
       observacoesManuais,
       lancamentosExtras,
+      diariasSipa,
+      alteracoesOsAprovadas,
+      detalhesOsInformativos,
     ]
   );
+
+  const salvarSipaStorage = (lista: DiariaSipaRegistro[]) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SIPA, JSON.stringify(lista));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarItensOsStorage = (lista: OrdemServicoItem[]) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_OS_ITENS, JSON.stringify(lista));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarDecisoesOsStorage = (mapa: Record<string, StatusAprovacaoOS>) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_OS_DECISOES, JSON.stringify(mapa));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const salvarOverridesOsStorage = (mapa: Record<string, CodigoFrequencia>) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_OS_OVERRIDES, JSON.stringify(mapa));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const limparObsManuaisParaRes = (reBases: Iterable<string>) => {
+    setObservacoesManuais((prev) => {
+      let alterou = false;
+      const next = { ...prev };
+      for (const rb of reBases) {
+        if (next[rb] !== undefined) {
+          delete next[rb];
+          alterou = true;
+        }
+      }
+      return alterou ? next : prev;
+    });
+  };
+
+  const handleImportarSipa = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setCarregandoSipa(true);
+    try {
+      const novosColetados: DiariaSipaRegistro[] = [];
+      let duplicadasInternas = 0;
+
+      for (const file of Array.from(files)) {
+        const res = await extrairSipaNoNavegador(file);
+        novosColetados.push(...res.registros);
+        duplicadasInternas += res.duplicadasRemovidas;
+      }
+
+      if (novosColetados.length === 0) {
+        onNotificar('Nenhuma Diária Diligência válida encontrada nos arquivos SIPA enviados.', 'aviso');
+        return;
+      }
+
+      const { registros, adicionados, ignoradosDuplicados } = mesclarRegistrosSipa(
+        diariasSipa,
+        novosColetados
+      );
+      setDiariasSipa(registros);
+      salvarSipaStorage(registros);
+
+      const mapaSemZerosParaReBase = new Map<string, string>();
+      for (const l of consolidadoPreOs.linhas) {
+        mapaSemZerosParaReBase.set(chaveReSemZeros(l.reBase), l.reBase);
+      }
+
+      // Limpa eventuais edições manuais e observações congeladas nas células substituídas pelo SIPA no mês atual
+      const resAfetados = new Set<string>();
+      setEdicoesManuais((prev) => {
+        const next = { ...prev };
+        for (const reg of novosColetados) {
+          const p = parseIsoDate(reg.dataDeslocamentoIso);
+          if (p && p.mes === mes && p.ano === ano) {
+            const rbAtivo = mapaSemZerosParaReBase.get(chaveReSemZeros(reg.reBase)) || reg.reBase;
+            delete next[`${rbAtivo}_${p.dia}`];
+            resAfetados.add(rbAtivo);
+          }
+        }
+        return next;
+      });
+      if (resAfetados.size > 0) limparObsManuaisParaRes(resAfetados);
+
+      const aplicadasAqui = registros.filter((r) => {
+        const p = parseIsoDate(r.dataDeslocamentoIso);
+        return Boolean(
+          p && p.mes === mes && p.ano === ano && mapaSemZerosParaReBase.has(chaveReSemZeros(r.reBase))
+        );
+      }).length;
+      const totalDuplicadas = duplicadasInternas + ignoradosDuplicados;
+
+      onNotificar(
+        `SIPA importado: ${adicionados} nova(s) diária(s) (${aplicadasAqui} aplicada(s) nesta prévia${totalDuplicadas > 0 ? `, ${totalDuplicadas} repetição(ões) no mesmo dia ignorada(s)` : ''}).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao ler relatório SIPA.';
+      onNotificar(msg, 'erro');
+    } finally {
+      setCarregandoSipa(false);
+    }
+  };
+
+  const handleAdicionarSipaManual = (params: {
+    linha: LinhaFrequenciaMensal;
+    dataIso: string;
+    destino: string;
+    motivo: string;
+  }) => {
+    const { linha, dataIso, destino, motivo } = params;
+    const chaveUnica = `${chaveReSemZeros(linha.reBase)}_${dataIso}`;
+    const jaExiste = diariasSipa.some(
+      (r) => `${chaveReSemZeros(r.reBase)}_${r.dataDeslocamentoIso}` === chaveUnica
+    );
+    if (jaExiste) {
+      onNotificar(
+        `${linha.postoGrad} ${linha.nome} já possui Diária Diligência lançada em ${formatarDataBr(dataIso)} (não é permitido duplicar o mesmo dia).`,
+        'aviso'
+      );
+      return;
+    }
+
+    const novoReg: DiariaSipaRegistro = {
+      id: chaveUnica,
+      reBase: linha.reBase,
+      re: linha.re,
+      nomeFavorecido: linha.nome,
+      dataDeslocamentoIso: dataIso,
+      numeroDiaria: 'MANUAL',
+      dlcDiaIdf: '',
+      opmCodigo: '',
+      opmDescricao: '',
+      destino,
+      tipoDiaria: 'DIÁRIA DILIGÊNCIA',
+      motivo: motivo || 'DIÁRIA DILIGÊNCIA',
+      statusAtual: 'Inserida manualmente',
+      valor: '',
+      arquivoOrigem: 'Inserção Manual',
+    };
+
+    const { registros } = mesclarRegistrosSipa(diariasSipa, [novoReg]);
+    setDiariasSipa(registros);
+    salvarSipaStorage(registros);
+
+    const p = parseIsoDate(dataIso);
+    if (p && p.mes === mes && p.ano === ano) {
+      setEdicoesManuais((prev) => {
+        const next = { ...prev };
+        delete next[`${linha.reBase}_${p.dia}`];
+        return next;
+      });
+      limparObsManuaisParaRes([linha.reBase]);
+    }
+
+    onNotificar(
+      `DD aplicada na prévia: ${linha.postoGrad} ${linha.nome} em ${formatarDataBr(dataIso)} → 0.`
+    );
+  };
+
+  const handleRemoverRegistroSipa = (id: string) => {
+    const alvo = diariasSipa.find((r) => r.id === id);
+    setDiariasSipa((prev) => {
+      const next = prev.filter((r) => r.id !== id);
+      salvarSipaStorage(next);
+      return next;
+    });
+    if (alvo) limparObsManuaisParaRes([alvo.reBase]);
+    onNotificar('Registro de Diária Diligência removido da prévia.');
+  };
+
+  const handleLimparSipa = () => {
+    setDiariasSipa([]);
+    salvarSipaStorage([]);
+    onNotificar('Todos os registros SIPA foram removidos.');
+  };
+
+  const handleImportarOS = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setCarregandoOS(true);
+    try {
+      const todosNovos: OrdemServicoItem[] = [];
+      let arquivosLidos = 0;
+
+      for (const file of Array.from(files)) {
+        if (!file.name.toLowerCase().endsWith('.pdf')) continue;
+        const res = await extrairOrdemServicoPdfNoNavegador({ file, anoPadrao: ano });
+        todosNovos.push(...res.itens);
+        arquivosLidos++;
+      }
+
+      if (todosNovos.length === 0) {
+        onNotificar('Nenhum item reconhecido nos PDFs de Ordem de Serviço enviados.', 'aviso');
+        return;
+      }
+
+      const arquivosReimportados = new Set(todosNovos.map((it) => it.arquivoOrigem));
+      const mapa = new Map<string, OrdemServicoItem>();
+      for (const it of itensOS) {
+        if (!arquivosReimportados.has(it.arquivoOrigem)) {
+          mapa.set(it.id, it);
+        }
+      }
+      let novosAdicionados = 0;
+      for (const it of todosNovos) {
+        if (!mapa.has(it.id)) novosAdicionados++;
+        mapa.set(it.id, it);
+      }
+      const listaFinal = Array.from(mapa.values());
+      setItensOS(listaFinal);
+      salvarItensOsStorage(listaFinal);
+
+      onNotificar(
+        `${arquivosLidos} Ordem(ns) de Serviço lida(s): ${novosAdicionados} item(ns) adicionado(s) à fila (exibindo somente os policiais desta prévia).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao ler PDF de Ordem de Serviço.';
+      onNotificar(msg, 'erro');
+    } finally {
+      setCarregandoOS(false);
+    }
+  };
+
+  const handleAdicionarOsManual = (item: OrdemServicoItem, aprovarImediatamente: boolean) => {
+    const proximosItens = [...itensOS, item];
+    setItensOS(proximosItens);
+    salvarItensOsStorage(proximosItens);
+    if (aprovarImediatamente) {
+      setDecisoesOS((prev) => {
+        const next: Record<string, StatusAprovacaoOS> = { ...prev, [item.id]: 'aprovada' };
+        salvarDecisoesOsStorage(next);
+        return next;
+      });
+      const resAfetados = item.policiais.map((p) => p.reBase).filter(Boolean);
+      const datasAfetadas = [
+        ...(item.datasPrincipalIso || []),
+        ...(item.datasCompensacaoIso || []),
+      ];
+      setEdicoesManuais((prev) => {
+        const next = { ...prev };
+        for (const rb of resAfetados) {
+          for (const iso of datasAfetadas) {
+            const p = parseIsoDate(iso);
+            if (p && p.mes === mes && p.ano === ano) {
+              delete next[`${rb}_${p.dia}`];
+            }
+          }
+        }
+        return next;
+      });
+      limparObsManuaisParaRes(resAfetados);
+    }
+    onNotificar(`Alteração ${item.osNumero} inserida e aplicada na Prévia Editável.`);
+  };
+
+  const handleAlterarCodigoOverrideOS = (
+    chaveOverride: string,
+    codigo: CodigoFrequencia | undefined
+  ) => {
+    setCodigosOverrideOS((prev) => {
+      const next = { ...prev };
+      if (codigo === undefined) {
+        delete next[chaveOverride];
+      } else {
+        next[chaveOverride] = codigo;
+      }
+      salvarOverridesOsStorage(next);
+      return next;
+    });
+  };
+
+  const handleDecidirItemOS = (itemId: string, decisao: StatusAprovacaoOS) => {
+    setDecisoesOS((prev) => {
+      const next = { ...prev, [itemId]: decisao };
+      salvarDecisoesOsStorage(next);
+      return next;
+    });
+
+    const av = avaliacoesOS.find((a) => a.item.id === itemId);
+    if (av && av.alteracoes.length > 0) {
+      if (decisao === 'aprovada') {
+        setEdicoesManuais((prev) => {
+          const next = { ...prev };
+          for (const alt of av.alteracoes) {
+            delete next[`${alt.reBase}_${alt.dia}`];
+          }
+          return next;
+        });
+      }
+      limparObsManuaisParaRes(av.alteracoes.map((a) => a.reBase));
+    }
+
+    if (decisao === 'aprovada') {
+      onNotificar('Alteração da Ordem de Serviço aprovada e aplicada na prévia.');
+    } else if (decisao === 'recusada') {
+      onNotificar('Alteração da Ordem de Serviço recusada.');
+    } else {
+      onNotificar('Decisão revertida para pendente.');
+    }
+  };
+
+  const handleAprovarTodasPendentesOS = () => {
+    const pendentes = avaliacoesOS.filter(
+      (av) => av.classificacao === 'IMPACTO_PELOTAO' && av.status === 'pendente'
+    );
+    if (pendentes.length === 0) return;
+
+    setDecisoesOS((prev) => {
+      const next = { ...prev };
+      for (const av of pendentes) {
+        next[av.item.id] = 'aprovada';
+      }
+      salvarDecisoesOsStorage(next);
+      return next;
+    });
+
+    const resAfetados = new Set<string>();
+    setEdicoesManuais((prev) => {
+      const next = { ...prev };
+      for (const av of pendentes) {
+        for (const alt of av.alteracoes) {
+          delete next[`${alt.reBase}_${alt.dia}`];
+          resAfetados.add(alt.reBase);
+        }
+      }
+      return next;
+    });
+    if (resAfetados.size > 0) limparObsManuaisParaRes(resAfetados);
+
+    onNotificar(`${pendentes.length} alteração(ões) de OS aprovada(s) e aplicada(s) na prévia.`);
+  };
+
+  const handleRemoverArquivoOS = (arquivoNome: string) => {
+    const removidosIds = new Set<string>(
+      itensOS.filter((it) => it.arquivoOrigem === arquivoNome).map((it) => it.id)
+    );
+    const proximosItens = itensOS.filter((it) => it.arquivoOrigem !== arquivoNome);
+    setItensOS(proximosItens);
+    salvarItensOsStorage(proximosItens);
+
+    setDecisoesOS((prev) => {
+      const next = { ...prev };
+      for (const id of removidosIds) delete next[id];
+      salvarDecisoesOsStorage(next);
+      return next;
+    });
+    setCodigosOverrideOS((prev) => {
+      const next = { ...prev };
+      for (const k of Object.keys(next)) {
+        const prefixId = k.split('_').slice(0, -2).join('_');
+        if (removidosIds.has(prefixId)) delete next[k];
+      }
+      salvarOverridesOsStorage(next);
+      return next;
+    });
+    onNotificar(`Ordem de Serviço "${arquivoNome}" removida da fila.`);
+  };
+
+  const handleLimparOS = () => {
+    setItensOS([]);
+    setDecisoesOS({});
+    setCodigosOverrideOS({});
+    salvarItensOsStorage([]);
+    salvarDecisoesOsStorage({});
+    salvarOverridesOsStorage({});
+    onNotificar('Fila de Ordens de Serviço limpa.');
+  };
+
+  const handleFocarPoliciaisNaPrevia = (reBases: string[], label: string) => {
+    if (reBases.length === 0) return;
+    setFocoPoliciaisPrevia({ reBases, label });
+    setFiltroRapidoPrevia('todos');
+    setBuscaEfetivo('');
+    previaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const linhasComJustificativa = useMemo(
     () => consolidado.linhas.filter((l) => l.observacao.trim().length > 0),
@@ -417,6 +960,13 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       reBaseFinal = normalizarReBase(reLimpo);
     }
 
+    const obsLimpa = extraObservacao.trim().toUpperCase();
+    const obsFinal =
+      obsLimpa ||
+      (extraTipo === 'DIARIA_DILIGENCIA'
+        ? `DIÁRIA DILIGÊNCIA ${formatarPeriodoCurtoObs(extraDataInicio, fimFinal)}`
+        : '');
+
     const novoItem: LancamentoExtraManual = {
       id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       reBase: reBaseFinal,
@@ -426,13 +976,57 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       tipo: extraTipo,
       dataInicioIso: extraDataInicio,
       dataTerminoIso: fimFinal,
-      observacao: extraObservacao.trim().toUpperCase(),
+      observacao: obsFinal,
       sobrescrever: extraSobrescrever,
     };
+
+    const diasAfetadosNoMes = iterarDiasNoMes(extraDataInicio, fimFinal, mes, ano);
 
     const atualizada = [...lancamentosExtras, novoItem];
     setLancamentosExtras(atualizada);
     salvarExtrasStorage(atualizada);
+
+    // Garante que o lançamento extra recém-inserido atualize a Prévia Editável imediatamente,
+    // limpando edições manuais anteriores nas mesmas células e mesclando observação manual se existir.
+    if (diasAfetadosNoMes.length > 0) {
+      setEdicoesManuais((prev) => {
+        let alterou = false;
+        const next = { ...prev };
+        for (const dia of diasAfetadosNoMes) {
+          const k = `${reBaseFinal}_${dia}`;
+          if (next[k] !== undefined) {
+            delete next[k];
+            alterou = true;
+          }
+        }
+        return alterou ? next : prev;
+      });
+
+      if (obsFinal) {
+        setObservacoesManuais((prev) => {
+          if (prev[reBaseFinal] === undefined) return prev;
+          const atualObs = prev[reBaseFinal].trim().toUpperCase();
+          if (atualObs.includes(obsFinal)) return prev;
+          return {
+            ...prev,
+            [reBaseFinal]: atualObs ? `${atualObs} / ${obsFinal}` : obsFinal,
+          };
+        });
+      }
+
+      // Se a busca estiver filtrando a tabela e escondendo este policial, limpa a busca para mostrar a mudança na hora
+      if (buscaEfetivo.trim()) {
+        const q = buscaEfetivo.trim().toLowerCase();
+        const apareceNaBusca =
+          nomeFinal.toLowerCase().includes(q) ||
+          reFinal.toLowerCase().includes(q) ||
+          postoFinal.toLowerCase().includes(q) ||
+          obsFinal.toLowerCase().includes(q);
+        if (!apareceNaBusca) {
+          setBuscaEfetivo('');
+        }
+      }
+    }
 
     setExtraObservacao('');
     setExtraDataTermino('');
@@ -440,9 +1034,21 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       setExtraReManual('');
       setExtraNomeManual('');
     }
-    onNotificar(
-      `Lançamento extra adicionado para ${postoFinal} ${reFinal} ${nomeFinal} e aplicado automaticamente à grade.`
-    );
+
+    if (diasAfetadosNoMes.length === 0) {
+      onNotificar(
+        `Lançamento salvo, mas a data informada (${formatarDataBr(extraDataInicio)}) não pertence a ${MESES_ABREV[mes - 1]}/${ano}. Ajuste o mês ou a data para refletir na prévia.`,
+        'aviso'
+      );
+    } else {
+      const diasResumo =
+        diasAfetadosNoMes.length === 1
+          ? `dia ${String(diasAfetadosNoMes[0]).padStart(2, '0')}/${String(mes).padStart(2, '0')}`
+          : `dias ${String(diasAfetadosNoMes[0]).padStart(2, '0')} a ${String(diasAfetadosNoMes[diasAfetadosNoMes.length - 1]).padStart(2, '0')}/${String(mes).padStart(2, '0')}`;
+      onNotificar(
+        `Aplicado na prévia editável: ${postoFinal} ${reFinal} ${nomeFinal} — ${LABEL_CURTO_TIPO_EXTRA[extraTipo]} (${diasResumo}).`
+      );
+    }
   };
 
   const handleRemoverLancamentoExtra = (id: string) => {
@@ -457,17 +1063,58 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     onNotificar('Todos os lançamentos extras manuais foram removidos.', 'aviso');
   };
 
+  const contadoresPrevia = useMemo(() => {
+    let comDd = 0;
+    let comOs = 0;
+    let comAlerta = 0;
+    for (const l of consolidado.linhas) {
+      const origens = Object.values(l.diasOrigem || {});
+      if (origens.includes('SIPA')) comDd++;
+      if (origens.includes('OS')) comOs++;
+      const temAlerta = Object.entries(l.diasAlertaAusencia || {}).some(
+        ([d, ativo]) => ativo && (l.dias[Number(d)] ?? '') === ''
+      );
+      if (temAlerta) comAlerta++;
+    }
+    return { comDd, comOs, comAlerta };
+  }, [consolidado.linhas]);
+
   const linhasFiltradas = useMemo(() => {
+    let base = consolidado.linhas;
+
+    if (focoPoliciaisPrevia && focoPoliciaisPrevia.reBases.length > 0) {
+      const focoSet = new Set(focoPoliciaisPrevia.reBases);
+      base = base.filter((l) => focoSet.has(l.reBase));
+    } else if (filtroRapidoPrevia === 'dd') {
+      base = base.filter((l) => Object.values(l.diasOrigem || {}).includes('SIPA'));
+    } else if (filtroRapidoPrevia === 'os') {
+      base = base.filter((l) => Object.values(l.diasOrigem || {}).includes('OS'));
+    } else if (filtroRapidoPrevia === 'alerta') {
+      base = base.filter((l) =>
+        Object.entries(l.diasAlertaAusencia || {}).some(
+          ([d, ativo]) => ativo && (l.dias[Number(d)] ?? '') === ''
+        )
+      );
+    }
+
     const q = buscaEfetivo.trim().toLowerCase();
-    if (!q) return consolidado.linhas;
-    return consolidado.linhas.filter(
+    if (!q) return base;
+    return base.filter(
       (l) =>
         l.nome.toLowerCase().includes(q) ||
         l.re.toLowerCase().includes(q) ||
         l.postoGrad.toLowerCase().includes(q) ||
         l.observacao.toLowerCase().includes(q)
     );
-  }, [consolidado.linhas, buscaEfetivo]);
+  }, [consolidado.linhas, buscaEfetivo, filtroRapidoPrevia, focoPoliciaisPrevia]);
+
+  const contagemTrocasAlertas = useMemo(() => {
+    const trocas = consolidado.regrasObservacoes.filter(
+      (r) => r.tipo === 'TROCA' || r.tipo === 'INVERSAO'
+    ).length;
+    const missoes = consolidado.regrasObservacoes.length - trocas;
+    return { trocas, missoes };
+  }, [consolidado.regrasObservacoes]);
 
   const totalAlertas =
     consolidado.divergenciasRE.length +
@@ -765,7 +1412,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
     isFds: boolean,
     isManual: boolean,
     isAmareloEspecial: boolean,
-    isAlertaAusencia: boolean
+    isAlertaAusencia: boolean,
+    origem?: OrigemCelulaDia
   ) => {
     let base =
       'w-full h-7 text-center text-[11px] font-bold rounded-none outline-none cursor-pointer appearance-none transition-colors border-0 ';
@@ -787,7 +1435,11 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       base += 'bg-[#0e1222] text-slate-600 hover:bg-[#1c2340] ';
     }
 
-    if (isManual) {
+    if (origem === 'SIPA') {
+      base += 'ring-2 ring-inset ring-sky-400 ';
+    } else if (origem === 'OS') {
+      base += 'ring-2 ring-inset ring-emerald-400 ';
+    } else if (isManual) {
       base += 'ring-1 ring-inset ring-amber-400 ';
     }
     return base;
@@ -1264,7 +1916,32 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
         )}
       </div>
 
-      {/* 4. Lançamentos Extras (Eventos que não constam na escala PDF) */}
+      {/* 4. Central Unificada: Diárias Diligências (DD) e Ordens de Serviço (OS) — Somente Efetivo da Prévia */}
+      <DocumentosComplementaresPanel
+        mes={mes}
+        ano={ano}
+        linhasPreviaBase={consolidadoPreOs.linhas}
+        diariasSipa={diariasSipa}
+        carregandoSipa={carregandoSipa}
+        onImportarSipa={handleImportarSipa}
+        onAdicionarSipaManual={handleAdicionarSipaManual}
+        onRemoverRegistroSipa={handleRemoverRegistroSipa}
+        onLimparSipa={handleLimparSipa}
+        itensOS={itensOS}
+        avaliacoesOS={avaliacoesOS}
+        carregandoOS={carregandoOS}
+        codigosOverrideOS={codigosOverrideOS}
+        onAlterarCodigoOverrideOS={handleAlterarCodigoOverrideOS}
+        onImportarOS={handleImportarOS}
+        onAdicionarOsManual={handleAdicionarOsManual}
+        onDecidirItemOS={handleDecidirItemOS}
+        onAprovarTodasPendentesOS={handleAprovarTodasPendentesOS}
+        onRemoverArquivoOS={handleRemoverArquivoOS}
+        onLimparOS={handleLimparOS}
+        onFocarPoliciaisNaPrevia={handleFocarPoliciaisNaPrevia}
+      />
+
+      {/* 6. Lançamentos Extras Manuais (Eventos que não constam na escala PDF) */}
       <div className="bg-[#15192d] border border-[#2e3559] rounded-lg px-3 py-2 flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
@@ -1274,7 +1951,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
           >
             <PlusCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className="text-xs font-bold text-white uppercase tracking-wide group-hover:text-emerald-300 transition-colors">
-              4. Lançamentos Extras — Fora da Escala PDF ({extrasDoMesAtual.length} em{' '}
+              6. Lançamentos Extras Manuais — Fora da Escala PDF ({extrasDoMesAtual.length} em{' '}
               {MESES_ABREV[mes - 1]}/{ano}
               {lancamentosExtras.length > extrasDoMesAtual.length
                 ? ` • ${lancamentosExtras.length} total`
@@ -1371,8 +2048,12 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                     type="date"
                     value={extraDataInicio}
                     onChange={(e) => {
-                      setExtraDataInicio(e.target.value);
-                      if (!extraDataTermino) setExtraDataTermino(e.target.value);
+                      const novaData = e.target.value;
+                      const inicioAnterior = extraDataInicio;
+                      setExtraDataInicio(novaData);
+                      if (!extraDataTermino || extraDataTermino < novaData || extraDataTermino === inicioAnterior) {
+                        setExtraDataTermino(novaData);
+                      }
                     }}
                     required
                     className="w-full bg-[#15192d] border border-[#2e3559] rounded px-1.5 py-1 text-[11px] text-white font-mono outline-none focus:border-emerald-400"
@@ -1385,6 +2066,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                   <input
                     type="date"
                     value={extraDataTermino}
+                    min={extraDataInicio || undefined}
                     onChange={(e) => setExtraDataTermino(e.target.value)}
                     className="w-full bg-[#15192d] border border-[#2e3559] rounded px-1.5 py-1 text-[11px] text-white font-mono outline-none focus:border-emerald-400"
                   />
@@ -1448,8 +2130,21 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 <input
                   type="text"
                   value={extraObservacao}
-                  onChange={(e) => setExtraObservacao(e.target.value)}
-                  placeholder="Ex: ELEIÇÃO 25OUT26, DS 30OUT26, CONVAL 01OUT26, CAMARA TEMATICA 22OUT26, NUPCIAIS..."
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setExtraObservacao(val);
+                    const valNorm = val
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .toLowerCase();
+                    if (
+                      extraTipo === '1' &&
+                      (valNorm.includes('diaria') || valNorm.includes('diligencia'))
+                    ) {
+                      setExtraTipo('DIARIA_DILIGENCIA');
+                    }
+                  }}
+                  placeholder="Ex: DIÁRIA DILIGÊNCIA, ELEIÇÃO 25OUT26, DS 30OUT26, CONVAL, CAMARA TEMATICA..."
                   className="w-full bg-[#15192d] border border-[#2e3559] rounded px-2 py-1 text-xs text-white uppercase outline-none focus:border-emerald-400"
                 />
               </div>
@@ -1749,23 +2444,36 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 ) : (
                   <div className="space-y-1.5">
                     <p className="text-[11px] text-slate-400 pb-1">
-                      As trocas já impressas em azul na Página 1 da escala já constam aplicadas na grade — marque a caixa abaixo somente se precisar <strong className="text-slate-200">inverter/aplicar manualmente</strong> alguma troca ou missão que não foi lançada na Página 1.
+                      Detectadas{' '}
+                      <strong className="text-indigo-300">
+                        {contagemTrocasAlertas.trocas} troca(s)/inversão(ões)
+                      </strong>{' '}
+                      e{' '}
+                      <strong className="text-emerald-300">
+                        {contagemTrocasAlertas.missoes} missão(ões) extra(s)
+                      </strong>{' '}
+                      na Página 2. As trocas já impressas em azul na Página 1 já estão na grade — marque a caixa somente se precisar <strong className="text-slate-200">aplicar manualmente</strong> uma troca que não foi lançada na Página 1.
                     </p>
                     {consolidado.regrasObservacoes.map((reg) => (
                       <label
                         key={reg.id}
-                        className="flex items-start gap-2.5 bg-[#15192d] border border-[#2e3559] rounded px-3 py-2 text-xs cursor-pointer hover:bg-[#1b213d]"
+                        className={`flex items-start gap-2.5 bg-[#15192d] border rounded px-3 py-2 text-xs ${
+                          reg.incompleta
+                            ? 'border-amber-500/45 cursor-default'
+                            : 'border-[#2e3559] cursor-pointer hover:bg-[#1b213d]'
+                        }`}
                       >
                         <input
                           type="checkbox"
                           checked={reg.ativo}
+                          disabled={Boolean(reg.incompleta)}
                           onChange={(e) =>
                             setRegrasAtivas((prev) => ({
                               ...prev,
                               [reg.id]: e.target.checked,
                             }))
                           }
-                          className="mt-0.5 accent-indigo-500 cursor-pointer"
+                          className="mt-0.5 accent-indigo-500 cursor-pointer disabled:opacity-40"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -1778,6 +2486,11 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                             >
                               {reg.tipo} • Obs. {reg.numeroObs || '-'}
                             </span>
+                            {reg.incompleta && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-950/80 border border-amber-500/50 text-amber-300">
+                                2º PM ausente no PDF (conferir)
+                              </span>
+                            )}
                             <span className="text-[11px] font-semibold text-amber-300">
                               Datas em {MESES_ABREV[mes - 1]}:{' '}
                               {reg.datasRelevantesIso.map(formatarDataBr).join(', ')}
@@ -1863,11 +2576,18 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
       )}
 
       {/* Painel de Conferência Pré-Exportação (Grade Editável) */}
-      <div className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5 flex-1 min-h-[380px]">
+      <div
+        ref={previaRef}
+        className="bg-[#15192d] border border-[#2e3559] rounded-lg p-3 flex flex-col gap-2.5 flex-1 min-h-[380px]"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h3 className="text-xs font-bold text-white uppercase tracking-wide">
-              Prévia Editável — {MESES_ABREV[mes - 1]}/{ano} ({consolidado.linhas.length} policiais)
+              Prévia Editável — {MESES_ABREV[mes - 1]}/{ano} ({linhasFiltradas.length}
+              {linhasFiltradas.length !== consolidado.linhas.length
+                ? ` de ${consolidado.linhas.length}`
+                : ''}{' '}
+              policiais)
             </h3>
             <div className="flex items-center gap-2 text-[11px] text-slate-300">
               <span className="bg-[#0f1322] border border-[#2e3559] rounded px-2 py-0.5">
@@ -1877,11 +2597,57 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 Soma AA: <strong className="text-emerald-300">{resumoTotais.somaAA}</strong>
               </span>
             </div>
+
+            {/* Filtros rápidos da Prévia Editável */}
+            {consolidado.linhas.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { id: 'todos', label: `Todos (${consolidado.linhas.length})`, cor: 'bg-[#222744] text-white' },
+                    { id: 'dd', label: `Com DD (${contadoresPrevia.comDd})`, cor: 'bg-sky-600 text-white' },
+                    { id: 'os', label: `Com OS (${contadoresPrevia.comOs})`, cor: 'bg-emerald-600 text-white' },
+                    { id: 'alerta', label: `Alertas (${contadoresPrevia.comAlerta})`, cor: 'bg-rose-600 text-white' },
+                  ] as const
+                ).map((chip) => {
+                  const ativo = !focoPoliciaisPrevia && filtroRapidoPrevia === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setFocoPoliciaisPrevia(null);
+                        setFiltroRapidoPrevia(chip.id);
+                      }}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                        ativo
+                          ? chip.cor
+                          : 'bg-[#0f1322] text-slate-300 border border-[#252c4a] hover:bg-[#222744]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {focoPoliciaisPrevia && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-950/90 border border-sky-400/60 text-[11px] font-semibold text-sky-200">
+                Foco: {focoPoliciaisPrevia.label}
+                <button
+                  type="button"
+                  onClick={() => setFocoPoliciaisPrevia(null)}
+                  className="text-sky-300 hover:text-white underline text-[10px] cursor-pointer"
+                >
+                  Mostrar todos
+                </button>
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Legenda de Cores Oficiais */}
-            <div className="hidden xl:flex items-center gap-2 text-[10px] text-slate-300 mr-1">
+            {/* Legenda de Cores Oficiais + Marcadores DD/OS */}
+            <div className="hidden 2xl:flex items-center gap-2 text-[10px] text-slate-300 mr-1">
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#CCCCFF] inline-block" /> Sáb/Dom
               </span>
@@ -1889,22 +2655,16 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#FF9900] inline-block" /> Férias (F)
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] inline-block" /> LP / LTS / DS / CV / Afast.
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] inline-block" /> LP/LTS/DS/CV
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF6666] inline-block" /> Sem registro / CEP
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF6666] inline-block" /> Sem reg.
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#99CCFF] inline-block" /> Oficial
+                <span className="w-2.5 h-2.5 rounded-xs border-2 border-sky-400 inline-block" /> DD (SIPA)
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#F4B8B8] inline-block" /> Sgt
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#EAEAEA] inline-block" /> Cb
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#FF8080] inline-block" /> Adido CPRv
+                <span className="w-2.5 h-2.5 rounded-xs border-2 border-emerald-400 inline-block" /> OS Aprov.
               </span>
             </div>
 
@@ -2050,6 +2810,7 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                         const isManual = edicoesManuais[manualKey] !== undefined;
                         const isAmareloEspecial = Boolean(linha.diasDestaqueAmarelo?.[dia]);
                         const isAlertaAusencia = Boolean(linha.diasAlertaAusencia?.[dia]);
+                        const origemDia = linha.diasOrigem?.[dia];
                         const detalhesDia = linha.diasDetalhes?.[dia] || [];
                         const diaSemana = DIAS_SEMANA_CURTO[new Date(ano, mes - 1, dia).getDay()];
                         const dataCurta = `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${ano} (${diaSemana})`;
@@ -2081,7 +2842,8 @@ export const ControleFrequenciaTab: React.FC<ControleFrequenciaTabProps> = ({ on
                                 fds,
                                 isManual,
                                 isAmareloEspecial,
-                                isAlertaAusencia
+                                isAlertaAusencia,
+                                origemDia
                               )}
                             >
                               {CODIGOS_DISPONIVEIS.map((opt) => (

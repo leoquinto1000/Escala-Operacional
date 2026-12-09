@@ -652,7 +652,12 @@ export async function exportarFrequenciaXlsx(params: ExportarFrequenciaParams): 
   } else {
     for (const ex of lancamentosExtras) {
       wsAudit.getCell(ar, 1).value = `${ex.postoGrad} ${ex.re} ${ex.nome}`;
-      wsAudit.getCell(ar, 2).value = ex.tipo === 'A_AMARELO' ? 'A (Destaque Amarelo)' : ex.tipo;
+      wsAudit.getCell(ar, 2).value =
+        ex.tipo === 'A_AMARELO'
+          ? 'A (Destaque Amarelo)'
+          : ex.tipo === 'DIARIA_DILIGENCIA'
+            ? '0 (Diária Diligência)'
+            : ex.tipo;
       wsAudit.getCell(ar, 3).value =
         ex.dataInicioIso === ex.dataTerminoIso
           ? formatarDataBr(ex.dataInicioIso)

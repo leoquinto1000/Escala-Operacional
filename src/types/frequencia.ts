@@ -73,6 +73,7 @@ export interface TrocaObservacaoPdf {
   pmB: PolicialIdentificacao;
   datasTrocaIso: string[];
   dataCompensacaoIso?: string;
+  datasCompensacaoIso?: string[];
 }
 
 export interface MissaoExtraPdf {
@@ -94,6 +95,7 @@ export interface Regime5x2Pdf {
 }
 
 export type TipoLancamentoExtra =
+  | 'DIARIA_DILIGENCIA'
   | '0'
   | '1'
   | '2'
@@ -173,6 +175,7 @@ export interface RegraObservacaoAuditavel {
   textoOriginal: string;
   datasRelevantesIso: string[];
   ativo: boolean;
+  incompleta?: boolean;
   trocaDados?: TrocaObservacaoPdf;
   missaoDados?: MissaoExtraPdf;
 }
@@ -188,6 +191,8 @@ export interface ConflitoEscalaAfastamento {
   arquivoOrigem: string;
 }
 
+export type OrigemCelulaDia = 'SIPA' | 'OS' | 'EXTRA' | 'MANUAL';
+
 export interface LinhaFrequenciaMensal {
   reBase: string;
   postoGrad: string;
@@ -197,6 +202,7 @@ export interface LinhaFrequenciaMensal {
   diasDestaqueAmarelo: Record<number, boolean>; // dias com fundo #FFFF00 (LP, LTS, DS, Conval, Núpcias, Lic. Paternidade, Luto, término CEP, etc.)
   diasAlertaAusencia: Record<number, boolean>; // dias sem aparição em nenhuma escala/afastamento/observação (célula vazia em vermelho)
   diasDetalhes?: Record<number, string[]>; // observações/detalhes visuais por dia exibidos ao passar o cursor sobre a célula
+  diasOrigem?: Record<number, OrigemCelulaDia>; // origem da alteração para destaque visual e filtragem rápida na prévia
   meiaDA: number;
   aa: number;
   observacao: string;
@@ -214,3 +220,102 @@ export interface ConsolidacaoFrequenciaResultado {
   regrasObservacoes: RegraObservacaoAuditavel[];
   conflitos: ConflitoEscalaAfastamento[];
 }
+
+export interface DiariaSipaRegistro {
+  id: string; // `${reBase}_${dataDeslocamentoIso}`
+  reBase: string;
+  re: string;
+  nomeFavorecido: string;
+  dataDeslocamentoIso: string; // YYYY-MM-DD
+  numeroDiaria: string;
+  dlcDiaIdf: string;
+  opmCodigo: string; // ex.: 620041300
+  opmDescricao: string;
+  destino: string;
+  tipoDiaria: string;
+  motivo: string;
+  statusAtual: string;
+  valor: string;
+  arquivoOrigem: string;
+}
+
+export type OrdemServicoTipoEvento =
+  | 'TROCA'
+  | 'INVERSAO'
+  | 'ADEQUACAO_TROCA_DIA'
+  | 'SERVICO_ESCALA'
+  | 'FOLGA_DISPENSA'
+  | 'DS'
+  | 'CONVALESCENCA'
+  | 'LUTO'
+  | 'SOBRESTAMENTO_SERVICO'
+  | 'ADIDO_EXCLUSAO_MOTORISTA'
+  | 'INFORMATIVO';
+
+export interface PolicialRefOS {
+  postoGrad: string;
+  re: string;
+  reBase: string;
+  nome: string;
+}
+
+export interface OrdemServicoItem {
+  id: string;
+  osNumero: string;
+  assunto: string;
+  arquivoOrigem: string;
+  formatoOrigem: 'ALTERACAO' | 'ESCALA_EXTRAORDINARIA';
+  numeroItem: string;
+  textoOriginal: string;
+  tipoEvento: OrdemServicoTipoEvento;
+  temImpactoPotencial: boolean;
+  policiais: PolicialRefOS[];
+  pmA?: PolicialRefOS;
+  pmB?: PolicialRefOS;
+  datasPrincipalIso: string[];
+  datasCompensacaoIso?: string[];
+  datasFolgaIso?: string[];
+  datasServicoIso?: string[];
+  codigoSugerido?: CodigoFrequencia;
+  destacarAmarelo?: boolean;
+  destacarVermelho?: boolean;
+  horarioTexto?: string;
+  observacaoCurta?: string;
+  localTexto?: string;
+}
+
+export type StatusAprovacaoOS = 'pendente' | 'aprovada' | 'recusada';
+
+export interface AlteracaoDiaOS {
+  reBase: string;
+  policialLabel: string;
+  dia: number;
+  dataIso: string;
+  codigoAntes: CodigoFrequencia;
+  codigoDepois: CodigoFrequencia;
+  destacarAmarelo?: boolean;
+  destacarVermelho?: boolean;
+  detalheHover: string;
+  observacao?: string;
+  sortKeyObs?: string;
+  chaveOverride?: string;
+}
+
+export interface ImpactoPolicialOS {
+  reBase: string;
+  label: string;
+  deltaMeiaDA: number;
+  deltaAA: number;
+  mudancas: AlteracaoDiaOS[];
+}
+
+export interface AvaliacaoItemOS {
+  item: OrdemServicoItem;
+  status: StatusAprovacaoOS;
+  classificacao: 'IMPACTO_PELOTAO' | 'INFORMATIVO_PELOTAO' | 'OUTRO_PELOTAO' | 'FORA_DO_MES';
+  policiaisCasados: Array<{ reBase: string; label: string; avisoTypo?: string }>;
+  alteracoes: AlteracaoDiaOS[];
+  impactosPorPolicial: ImpactoPolicialOS[];
+  avisos: string[];
+}
+

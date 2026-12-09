@@ -1,11 +1,14 @@
 import {
   AdidoExternoPdf,
+  AlteracaoDiaOS,
   CodigoFrequencia,
   ConflitoEscalaAfastamento,
   ConsolidacaoFrequenciaResultado,
+  DiariaSipaRegistro,
   DivergenciaRE,
   LancamentoExtraManual,
   LinhaFrequenciaMensal,
+  OrigemCelulaDia,
   PolicialNovoDetectado,
   RegistroPlanilhaBase,
   RegraObservacaoAuditavel,
@@ -76,6 +79,12 @@ export function normalizarReBase(re: string): string {
   }
   const todosDigitos = limpo.replace(/\D/g, '');
   return todosDigitos.slice(0, 6) || limpo;
+}
+
+export function chaveReSemZeros(re: string): string {
+  const rb = normalizarReBase(re);
+  if (!rb) return '';
+  return rb.replace(/^0+/, '') || rb;
 }
 
 export function formatarReLimpo(re: string): string {
@@ -312,6 +321,9 @@ export interface ConsolidacaoParams {
   edicoesManuais: Record<string, CodigoFrequencia>; // key: `${reBase}_${dia}`
   observacoesManuais: Record<string, string>; // key: reBase
   lancamentosExtras?: LancamentoExtraManual[];
+  diariasSipa?: DiariaSipaRegistro[];
+  alteracoesOsAprovadas?: AlteracaoDiaOS[];
+  detalhesOsInformativos?: Array<{ reBase: string; dia: number; texto: string }>;
 }
 
 interface RosterEntry {
@@ -341,6 +353,9 @@ export function consolidarFrequenciaMensal(
     edicoesManuais,
     observacoesManuais,
     lancamentosExtras = [],
+    diariasSipa = [],
+    alteracoesOsAprovadas = [],
+    detalhesOsInformativos = [],
   } = params;
 
   const totalDiasMes = diasNoMes(mes, ano);
@@ -457,36 +472,132 @@ export function consolidarFrequenciaMensal(
     });
   };
 
+  const normalizarNomeChave = (n: string) =>
+    (n || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Z0-9\s]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+
+  const construirMapaNomeUnico = (mapa: Map<string, RosterEntry>) => {
+    const contagem = new Map<string, number>();
+    const lookup = new Map<string, string>();
+    const add = (chave: string, reBase: string) => {
+      if (!chave) return;
+      contagem.set(chave, (contagem.get(chave) || 0) + 1);
+      lookup.set(chave, reBase);
+    };
+    for (const entry of mapa.values()) {
+      const chave = normalizarNomeChave(entry.nome);
+      if (!chave) continue;
+      add(chave, entry.reBase);
+      const compacta = chave.replace(/\s+/g, '');
+      if (compacta && compacta !== chave) {
+        add(compacta, entry.reBase);
+      }
+    }
+    for (const [chave, qtd] of contagem.entries()) {
+      if (qtd > 1) lookup.delete(chave);
+    }
+    return lookup;
+  };
+
+  const contarDiferencasDigitos = (a: string, b: string): number => {
+    if (a.length !== 6 || b.length !== 6) return Infinity;
+    let diffs = 0;
+    for (let i = 0; i < 6; i++) {
+      if (a[i] !== b[i]) diffs++;
+    }
+    return diffs;
+  };
+
+  const reTypoAliases = new Map<string, string>();
+
+  // Pass A: fontes autoritativas (Planilha Base + Página 1 das escalas)
   for (const ext of extracoes) {
     for (const aloc of ext.alocacoesPagina1 || []) {
       const parsed = parseIsoDate(aloc.dataIso);
       if (!parsed || parsed.mes !== mes || parsed.ano !== ano) continue;
       registrarDoPdf(aloc.postoGrad, aloc.re, aloc.nome, ext.arquivoNome, true);
     }
+  }
 
+  let nomeUnicoRoster = construirMapaNomeUnico(roster);
+
+  const registrarComDeteccaoTypoRe = (
+    postoGrad: string,
+    re: string,
+    nome: string,
+    arquivoNome: string,
+    permitirMesmoSeAdido = false
+  ) => {
+    const rb = normalizarReBase(re);
+    if (!rb) return;
+    if (!roster.has(rb)) {
+      const aliasExistente = reTypoAliases.get(rb);
+      if (aliasExistente && roster.has(aliasExistente)) {
+        roster.get(aliasExistente)!.origemArquivos.add(arquivoNome);
+        return;
+      }
+      if (nome) {
+        const chave = normalizarNomeChave(nome);
+        const candReBase =
+          nomeUnicoRoster.get(chave) || nomeUnicoRoster.get(chave.replace(/\s+/g, ''));
+        if (candReBase && contarDiferencasDigitos(rb, candReBase) === 1) {
+          reTypoAliases.set(rb, candReBase);
+          roster.get(candReBase)?.origemArquivos.add(arquivoNome);
+          return;
+        }
+      }
+    }
+    registrarDoPdf(postoGrad, re, nome, arquivoNome, permitirMesmoSeAdido);
+  };
+
+  // Pass B1: afastamentos da Página 2 (férias, CEP, folgas, etc.)
+  for (const ext of extracoes) {
     for (const afast of ext.afastamentosPagina2 || []) {
       const diasAfetados = iterarDiasNoMes(afast.dataInicioIso, afast.dataTerminoIso, mes, ano);
       if (diasAfetados.length === 0) continue;
-      registrarDoPdf(afast.postoGrad, afast.re, afast.nome, ext.arquivoNome, false);
+      registrarComDeteccaoTypoRe(afast.postoGrad, afast.re, afast.nome, ext.arquivoNome, false);
     }
+  }
 
+  // Atualizar mapa de nomes únicos incluindo policiais que só apareceram na Página 2 (ex.: férias/CEP mês inteiro)
+  nomeUnicoRoster = construirMapaNomeUnico(roster);
+
+  // Pass B2: observações numeradas (trocas, inversões, missões extras, regime 5x2)
+  for (const ext of extracoes) {
     for (const troca of ext.trocasEInversoes || []) {
-      const datas = [...(troca.datasTrocaIso || [])];
+      const datas = [...(troca.datasTrocaIso || []), ...(troca.datasCompensacaoIso || [])];
       if (troca.dataCompensacaoIso) datas.push(troca.dataCompensacaoIso);
       const temDataNoMes = datas.some((d) => {
         const p = parseIsoDate(d);
         return p && p.mes === mes && p.ano === ano;
       });
       if (!temDataNoMes) continue;
-      registrarDoPdf(troca.pmA.postoGrad, troca.pmA.re, troca.pmA.nome, ext.arquivoNome, false);
-      registrarDoPdf(troca.pmB.postoGrad, troca.pmB.re, troca.pmB.nome, ext.arquivoNome, false);
+      registrarComDeteccaoTypoRe(
+        troca.pmA.postoGrad,
+        troca.pmA.re,
+        troca.pmA.nome,
+        ext.arquivoNome,
+        false
+      );
+      registrarComDeteccaoTypoRe(
+        troca.pmB.postoGrad,
+        troca.pmB.re,
+        troca.pmB.nome,
+        ext.arquivoNome,
+        false
+      );
     }
 
     for (const missao of ext.missoesExtras || []) {
       const diasMissao = iterarDiasNoMes(missao.dataInicioIso, missao.dataTerminoIso, mes, ano);
       if (diasMissao.length === 0) continue;
       for (const pm of missao.policiais || []) {
-        registrarDoPdf(pm.postoGrad, pm.re, pm.nome, ext.arquivoNome, false);
+        registrarComDeteccaoTypoRe(pm.postoGrad, pm.re, pm.nome, ext.arquivoNome, false);
       }
     }
 
@@ -495,7 +606,7 @@ export function consolidarFrequenciaMensal(
       const diasReg = iterarDiasNoMes(reg5x2.dataInicioIso, fimEfetivo, mes, ano);
       if (diasReg.length === 0) continue;
       for (const pm of reg5x2.policiais || []) {
-        registrarDoPdf(pm.postoGrad, pm.re, pm.nome, ext.arquivoNome, true);
+        registrarComDeteccaoTypoRe(pm.postoGrad, pm.re, pm.nome, ext.arquivoNome, true);
       }
     }
   }
@@ -556,32 +667,28 @@ export function consolidarFrequenciaMensal(
     ativosMap.set(entry.reBase, entry);
   }
 
-  // 4. Build name->reBase lookup for missing-RE Page 1 rows, track per-PDF presence, and initialize matrices
-  const normalizarNomeChave = (n: string) =>
-    (n || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^A-Z0-9\s]/gi, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toUpperCase();
-
-  const nomeContagem = new Map<string, number>();
-  const nomeParaReBase = new Map<string, string>();
-  for (const entry of ativosMap.values()) {
-    const chave = normalizarNomeChave(entry.nome);
-    if (!chave) continue;
-    nomeContagem.set(chave, (nomeContagem.get(chave) || 0) + 1);
-    nomeParaReBase.set(chave, entry.reBase);
-  }
-  for (const [chave, qtd] of nomeContagem.entries()) {
-    if (qtd > 1) nomeParaReBase.delete(chave);
-  }
+  // 4. Build name->reBase lookup for missing-RE rows & 1-digit RE typos, track per-PDF presence, and initialize matrices
+  const nomeParaReBase = construirMapaNomeUnico(ativosMap);
 
   const resolverReBase = (re: string, nome?: string): string => {
     const rb = normalizarReBase(re);
-    if (rb) return rb;
-    return nome ? nomeParaReBase.get(normalizarNomeChave(nome)) || '' : '';
+    if (rb) {
+      const aliased = reTypoAliases.get(rb);
+      if (aliased) return aliased;
+      if (!ativosMap.has(rb) && nome) {
+        const chave = normalizarNomeChave(nome);
+        const candReBase =
+          nomeParaReBase.get(chave) || nomeParaReBase.get(chave.replace(/\s+/g, ''));
+        if (candReBase && contarDiferencasDigitos(rb, candReBase) === 1) {
+          reTypoAliases.set(rb, candReBase);
+          return candReBase;
+        }
+      }
+      return rb;
+    }
+    if (!nome) return '';
+    const chave = normalizarNomeChave(nome);
+    return nomeParaReBase.get(chave) || nomeParaReBase.get(chave.replace(/\s+/g, '')) || '';
   };
 
   // Dias de semanas cobertas em que cada policial efetivamente apareceu no PDF (Pág. 1 ou Pág. 2)
@@ -597,13 +704,33 @@ export function consolidarFrequenciaMensal(
     if (diasSemanaNoMes.length === 0) continue;
 
     const pmsNoPdf = new Set<string>();
+    const diasAntesDispPorPm = new Map<string, number[]>();
     for (const aloc of ext.alocacoesPagina1 || []) {
       const rb = resolverReBase(aloc.re, aloc.nome);
       if (rb) pmsNoPdf.add(rb);
     }
     for (const af of ext.afastamentosPagina2 || []) {
       const rb = resolverReBase(af.re, af.nome);
-      if (rb) pmsNoPdf.add(rb);
+      if (!rb) continue;
+      if (af.categoria === 'DISPOSICAO' && af.terminoIndeterminado) {
+        // Na semana em que inicia a disposição/adido ao TOR, dias anteriores ao início ficam cobertos ('A')
+        const inicioSemana = ext.datasSemanaIso?.[0];
+        if (inicioSemana && af.dataInicioIso > inicioSemana) {
+          const diasAntes: number[] = [];
+          for (const iso of ext.datasSemanaIso || []) {
+            if (iso < af.dataInicioIso) {
+              const p = parseIsoDate(iso);
+              if (p && p.mes === mes && p.ano === ano) diasAntes.push(p.dia);
+            }
+          }
+          if (diasAntes.length > 0) {
+            const lista = diasAntesDispPorPm.get(rb) || [];
+            diasAntesDispPorPm.set(rb, [...lista, ...diasAntes]);
+          }
+        }
+        continue;
+      }
+      pmsNoPdf.add(rb);
     }
     for (const troca of ext.trocasEInversoes || []) {
       const rbA = resolverReBase(troca.pmA.re, troca.pmA.nome);
@@ -623,6 +750,15 @@ export function consolidarFrequenciaMensal(
         if (rb) pmsNoPdf.add(rb);
       }
     }
+    for (const adido of ext.adidosExternos || []) {
+      const rb = resolverReBase(adido.re, adido.nome);
+      if (rb && adidosNoMeioDoMes.has(rb) && adido.dataInicioIso) {
+        const inicioSemana = ext.datasSemanaIso?.[0];
+        if (!inicioSemana || adido.dataInicioIso >= inicioSemana) {
+          pmsNoPdf.add(rb);
+        }
+      }
+    }
 
     for (const rb of pmsNoPdf) {
       let setDias = diasCobertosPorPm.get(rb);
@@ -634,17 +770,38 @@ export function consolidarFrequenciaMensal(
         setDias.add(d);
       }
     }
+    for (const [rb, diasAntes] of diasAntesDispPorPm.entries()) {
+      let setDias = diasCobertosPorPm.get(rb);
+      if (!setDias) {
+        setDias = new Set<number>();
+        diasCobertosPorPm.set(rb, setDias);
+      }
+      for (const d of diasAntes) {
+        setDias.add(d);
+      }
+    }
   }
 
   const diasPorPm = new Map<string, Record<number, CodigoFrequencia>>();
   const amareloPorPm = new Map<string, Record<number, boolean>>();
   const alertaAusenciaPorPm = new Map<string, Record<number, boolean>>();
   const detalhesPorPm = new Map<string, Record<number, string[]>>();
+  const origemPorPm = new Map<string, Record<number, OrigemCelulaDia>>();
   const obsPorPm = new Map<string, ObservacaoEvento[]>();
   const turnosPag1PorPmDia = new Map<
     string,
     { codigo: number; turnos: Set<string>; detalhes: string[]; arquivo: string }
   >();
+
+  const marcarOrigemDia = (reBase: string, dia: number, origem: OrigemCelulaDia) => {
+    if (dia < 1 || dia > totalDiasMes) return;
+    let mapa = origemPorPm.get(reBase);
+    if (!mapa) {
+      mapa = {};
+      origemPorPm.set(reBase, mapa);
+    }
+    mapa[dia] = origem;
+  };
 
   const adicionarDetalheDia = (reBase: string, dia: number, texto: string) => {
     const limpo = texto.replace(/\s+/g, ' ').trim();
@@ -683,6 +840,7 @@ export function consolidarFrequenciaMensal(
     amareloPorPm.set(entry.reBase, {});
     alertaAusenciaPorPm.set(entry.reBase, alertaAusencia);
     detalhesPorPm.set(entry.reBase, {});
+    origemPorPm.set(entry.reBase, {});
 
     const obsList: ObservacaoEvento[] = [];
     if (entry.isAdidoCprv) {
@@ -753,7 +911,7 @@ export function consolidarFrequenciaMensal(
       if (diasReg.length === 0) continue;
 
       for (const pm of reg5x2.policiais || []) {
-        const reBase = normalizarReBase(pm.re);
+        const reBase = resolverReBase(pm.re, pm.nome);
         const entry = ativosMap.get(reBase);
         const dias = diasPorPm.get(reBase);
         const alerta = alertaAusenciaPorPm.get(reBase);
@@ -794,6 +952,7 @@ export function consolidarFrequenciaMensal(
     PAAPM: 2,
     CURSO_CURTO: 2,
     FOLGA: 3,
+    DIARIA_DILIGENCIA: 4,
     DISPOSICAO: 4,
     DS: 5,
     LUTO: 6,
@@ -821,7 +980,7 @@ export function consolidarFrequenciaMensal(
   const restricoesPorPm = new Map<string, string[]>();
   for (const ext of extracoes) {
     for (const rest of ext.restricoesMedicas || []) {
-      const reBase = normalizarReBase(rest.re);
+      const reBase = resolverReBase(rest.re, rest.nome);
       if (!reBase || !rest.dataInicioIso) continue;
       const lista = restricoesPorPm.get(reBase) || [];
       if (!lista.includes(rest.dataInicioIso)) {
@@ -846,7 +1005,7 @@ export function consolidarFrequenciaMensal(
 
   for (const ext of extracoes) {
     for (const af of ext.afastamentosPagina2 || []) {
-      const reBase = normalizarReBase(af.re);
+      const reBase = resolverReBase(af.re, af.nome);
       if (!ativosMap.has(reBase)) continue;
 
       if (af.categoria === 'SOBRESTAMENTO') {
@@ -901,17 +1060,60 @@ export function consolidarFrequenciaMensal(
     }
   }
 
-  const afastamentosColetados = Array.from(afastamentosPorChave.values());
+  const afastamentosColetadosBrutos = Array.from(afastamentosPorChave.values());
+
+  // Reclassificar "Férias Sobrestadas (XX dias)" quando o período está totalmente contido em outra Férias maior do mesmo PM
+  const afastamentosColetados: AfastamentoComOrigem[] = [];
+  for (const af of afastamentosColetadosBrutos) {
+    const descNorm = af.tipoDescricao
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const contidoEmFeriasMaior =
+      af.categoria === 'FERIAS' &&
+      descNorm.includes('sobrestad') &&
+      afastamentosColetadosBrutos.some(
+        (outro) =>
+          outro !== af &&
+          outro.reBase === af.reBase &&
+          outro.categoria === 'FERIAS' &&
+          outro.dataInicioIso <= af.dataInicioIso &&
+          outro.dataTerminoIso >= af.dataTerminoIso &&
+          (outro.dataInicioIso < af.dataInicioIso || outro.dataTerminoIso > af.dataTerminoIso)
+      );
+    if (contidoEmFeriasMaior) {
+      const sKey = `${af.reBase}|${af.dataInicioIso}|${af.dataTerminoIso}|DEF`;
+      if (!sobrDedup.has(sKey)) {
+        sobrDedup.add(sKey);
+        const lista = sobrestamentosPorPm.get(af.reBase) || [];
+        lista.push({ ...af, categoria: 'SOBRESTAMENTO' });
+        sobrestamentosPorPm.set(af.reBase, lista);
+      }
+      continue;
+    }
+    afastamentosColetados.push(af);
+  }
+
   const cepBlankPorPmDia = new Set<string>();
   const sobrestamentosComMudanca = new Set<AfastamentoComOrigem>();
 
-  // Map active Férias intervals per officer so CEP overlapping Férias triggers "SOBRESTADO CEP"
+  // Map active Férias, LP and CEP intervals per officer
   const feriasIntervalosPorPm = new Map<string, Array<{ ini: string; fim: string }>>();
+  const lpIntervalosPorPm = new Map<string, Array<{ ini: string; fim: string }>>();
+  const cepIniciosPorPm = new Map<string, string[]>();
   for (const af of afastamentosColetados) {
     if (af.categoria === 'FERIAS') {
       const lista = feriasIntervalosPorPm.get(af.reBase) || [];
       lista.push({ ini: af.dataInicioIso, fim: af.dataTerminoIso });
       feriasIntervalosPorPm.set(af.reBase, lista);
+    } else if (af.categoria === 'LP') {
+      const lista = lpIntervalosPorPm.get(af.reBase) || [];
+      lista.push({ ini: af.dataInicioIso, fim: af.dataTerminoIso });
+      lpIntervalosPorPm.set(af.reBase, lista);
+    } else if (af.categoria === 'CURSO_LONGO') {
+      const lista = cepIniciosPorPm.get(af.reBase) || [];
+      lista.push(af.dataInicioIso);
+      cepIniciosPorPm.set(af.reBase, lista);
     }
   }
 
@@ -985,10 +1187,146 @@ export function consolidarFrequenciaMensal(
       }
     }
 
+    // EAP registrado por erro de digitação com apenas 1 dia na terça-feira (Início === Término)
+    // Como o EAP é sempre de terça a sexta (4 dias), estende automaticamente para +3 dias
+    // caso o policial não possua turno na Página 1 em quarta, quinta e sexta.
+    if (
+      af.categoria === 'CURSO_CURTO' &&
+      /\beap\b/i.test(af.tipoDescricao) &&
+      af.dataInicioIso === dataTerminoEfetiva
+    ) {
+      const pIniEap = parseIsoDate(af.dataInicioIso);
+      if (pIniEap) {
+        const dtIniEap = new Date(pIniEap.ano, pIniEap.mes - 1, pIniEap.dia);
+        if (dtIniEap.getDay() === 2) {
+          let temTurnoNos3Dias = false;
+          for (let offset = 1; offset <= 3; offset++) {
+            const dtProx = new Date(pIniEap.ano, pIniEap.mes - 1, pIniEap.dia + offset);
+            if (
+              dtProx.getFullYear() === ano &&
+              dtProx.getMonth() + 1 === mes &&
+              turnosPag1PorPmDia.has(`${af.reBase}_${dtProx.getDate()}`)
+            ) {
+              temTurnoNos3Dias = true;
+              break;
+            }
+          }
+          if (!temTurnoNos3Dias) {
+            const dtSex = new Date(pIniEap.ano, pIniEap.mes - 1, pIniEap.dia + 3);
+            dataTerminoEfetiva = `${dtSex.getFullYear()}-${String(dtSex.getMonth() + 1).padStart(2, '0')}-${String(dtSex.getDate()).padStart(2, '0')}`;
+          }
+        }
+      }
+    }
+
+    // Disposição contínua em aberto ("A contar de DDMMMAA fica à disposição como motorista / adido ao Pelotão TOR...")
+    // Encerra automaticamente na véspera do retorno do policial à Página 1 (caso volte à escala no mês)
+    if (af.categoria === 'DISPOSICAO' && af.terminoIndeterminado) {
+      let fimDispIso = ultimoDiaMesIso;
+      let primeiroDiaPag1Mes = 0;
+      for (let d = 1; d <= totalDiasMes; d++) {
+        const dIso = `${ano}-${String(mes).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        if (dIso > af.dataInicioIso && turnosPag1PorPmDia.has(`${af.reBase}_${d}`)) {
+          primeiroDiaPag1Mes = d;
+          const anterior = new Date(ano, mes - 1, d - 1);
+          fimDispIso = `${anterior.getFullYear()}-${String(anterior.getMonth() + 1).padStart(2, '0')}-${String(anterior.getDate()).padStart(2, '0')}`;
+          break;
+        }
+      }
+      // Se a disposição veio de mês anterior mas o PM já está escalado normalmente no início deste mês (dias 1..4), não gerar alerta falso
+      if (af.dataInicioIso < primeiroDiaMesIso && primeiroDiaPag1Mes > 0 && primeiroDiaPag1Mes <= 4) {
+        continue;
+      }
+      const diasDisp =
+        fimDispIso >= af.dataInicioIso
+          ? iterarDiasNoMes(af.dataInicioIso, fimDispIso, mes, ano)
+          : [];
+      if (diasDisp.length > 0) {
+        const dataBrDisp = formatarDataBr(af.dataInicioIso);
+        for (const dia of diasDisp) {
+          const atual = dias[dia];
+          const ehCepBranco = cepBlankPorPmDia.has(`${af.reBase}_${dia}`);
+          if ((atual === 'A' && !amarelo[dia]) || (atual === '' && !ehCepBranco)) {
+            dias[dia] = '';
+            alerta[dia] = true;
+            adicionarDetalheDia(
+              af.reBase,
+              dia,
+              `Obs. Pág. 2 (${af.tipoDescricao}): a contar de ${dataBrDisp} (verificar/preencher carga horária diária)`
+            );
+          } else {
+            adicionarDetalheDia(
+              af.reBase,
+              dia,
+              `Obs. Pág. 2 (${af.tipoDescricao}): a contar de ${dataBrDisp}`
+            );
+          }
+        }
+        adicionarObservacaoEvento(
+          obsList,
+          `${af.tipoDescricao.toUpperCase()} A CONTAR DE ${formatarDataCurtaObs(af.dataInicioIso)}`,
+          af.dataInicioIso
+        );
+      }
+      continue;
+    }
+
+    // Compensação automática de Férias por Sobrestamento pontual (ex.: 1 dia em Eleições):
+    // quando a escala não publica uma nova linha de retomada estendendo o término das férias que terminam neste mês,
+    // prorroga o término efetivo em +N dias (desde que o policial não tenha turno na Página 1 nos dias compensados).
+    if (af.categoria === 'FERIAS' && dataTerminoEfetiva >= primeiroDiaMesIso && dataTerminoEfetiva <= ultimoDiaMesIso) {
+      const sobrs = sobrestamentosPorPm.get(af.reBase) || [];
+      const temTipoBNoPeriodo = sobrs.some(
+        (s) => s.terminoIndeterminado && s.dataInicioIso >= af.dataInicioIso && s.dataInicioIso <= af.dataTerminoIso
+      );
+      const jaTemContinuacaoFerias = (feriasIntervalosPorPm.get(af.reBase) || []).some(
+        (fInt) => fInt.fim > af.dataTerminoIso && fInt.ini <= af.dataTerminoIso
+      );
+      if (!temTipoBNoPeriodo && !jaTemContinuacaoFerias) {
+        const datasSobrPontuais = new Set<string>();
+        for (const sobr of sobrs) {
+          if (sobr.terminoIndeterminado) continue;
+          const iniS = sobr.dataInicioIso;
+          const fimS = sobr.dataTerminoIso || sobr.dataInicioIso;
+          if (fimS < af.dataInicioIso || iniS > af.dataTerminoIso) continue;
+          const pI = parseIsoDate(iniS < af.dataInicioIso ? af.dataInicioIso : iniS);
+          const pF = parseIsoDate(fimS > af.dataTerminoIso ? af.dataTerminoIso : fimS);
+          if (!pI || !pF) continue;
+          const cur = new Date(pI.ano, pI.mes - 1, pI.dia);
+          const end = new Date(pF.ano, pF.mes - 1, pF.dia);
+          while (cur <= end) {
+            datasSobrPontuais.add(
+              `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`
+            );
+            cur.setDate(cur.getDate() + 1);
+          }
+        }
+        if (datasSobrPontuais.size > 0) {
+          const pFim = parseIsoDate(dataTerminoEfetiva);
+          if (pFim) {
+            const dt = new Date(pFim.ano, pFim.mes - 1, pFim.dia);
+            let diasAdicionados = 0;
+            while (diasAdicionados < datasSobrPontuais.size) {
+              dt.setDate(dt.getDate() + 1);
+              const candAno = dt.getFullYear();
+              const candMes = dt.getMonth() + 1;
+              const candDia = dt.getDate();
+              if (candAno === ano && candMes === mes && turnosPag1PorPmDia.has(`${af.reBase}_${candDia}`)) {
+                break;
+              }
+              dataTerminoEfetiva = `${candAno}-${String(candMes).padStart(2, '0')}-${String(candDia).padStart(2, '0')}`;
+              diasAdicionados++;
+            }
+          }
+        }
+      }
+    }
+
     let diasAfetados = iterarDiasNoMes(af.dataInicioIso, dataTerminoEfetiva, mes, ano);
     if (diasAfetados.length === 0) continue;
 
     // Sobrestamento de Férias: Tipo A (pontual) e Tipo B (interrupção com Término = ***)
+    let feriasInterrompidaTipoB = false;
     if (af.categoria === 'FERIAS') {
       const sobrs = sobrestamentosPorPm.get(af.reBase) || [];
       if (sobrs.length > 0) {
@@ -1004,6 +1342,7 @@ export function consolidarFrequenciaMensal(
                 sobr.dataInicioIso <= af.dataTerminoIso &&
                 dataIso >= sobr.dataInicioIso
               ) {
+                feriasInterrompidaTipoB = true;
                 sobrestamentosComMudanca.add(sobr);
                 adicionarDetalheDia(af.reBase, dia, `Sobrestamento de férias: ${sobr.tipoDescricao}`);
                 return false;
@@ -1037,12 +1376,24 @@ export function consolidarFrequenciaMensal(
       case 'FERIAS':
         novoCodigo = 'F';
         if (
-          af.dataTerminoIso > ultimoDiaMesIso ||
-          af.dataInicioIso < `${ano}-${String(mes).padStart(2, '0')}-01`
+          (dataTerminoEfetiva > ultimoDiaMesIso && !feriasInterrompidaTipoB) ||
+          af.dataInicioIso < primeiroDiaMesIso
         ) {
+          let terminoFeriasObs = dataTerminoEfetiva;
+          const outrosFer = feriasIntervalosPorPm.get(af.reBase) || [];
+          let estendeu = true;
+          while (estendeu) {
+            estendeu = false;
+            for (const fInt of outrosFer) {
+              if (fInt.ini <= terminoFeriasObs && fInt.fim > terminoFeriasObs) {
+                terminoFeriasObs = fInt.fim;
+                estendeu = true;
+              }
+            }
+          }
           adicionarObservacaoEvento(
             obsList,
-            `FÉRIAS ATÉ ${formatarDataCurtaObs(af.dataTerminoIso)}`,
+            `FÉRIAS ATÉ ${formatarDataCurtaObs(terminoFeriasObs)}`,
             af.dataInicioIso
           );
         }
@@ -1050,6 +1401,25 @@ export function consolidarFrequenciaMensal(
       case 'LP':
         novoCodigo = 'LP';
         destacarAmarelo = true;
+        if (af.dataTerminoIso > ultimoDiaMesIso || af.dataInicioIso < primeiroDiaMesIso) {
+          let terminoLpObs = af.dataTerminoIso;
+          const outrosLp = lpIntervalosPorPm.get(af.reBase) || [];
+          let estendeuLp = true;
+          while (estendeuLp) {
+            estendeuLp = false;
+            for (const lInt of outrosLp) {
+              if (lInt.ini <= terminoLpObs && lInt.fim > terminoLpObs) {
+                terminoLpObs = lInt.fim;
+                estendeuLp = true;
+              }
+            }
+          }
+          adicionarObservacaoEvento(
+            obsList,
+            `LP ATÉ ${formatarDataCurtaObs(terminoLpObs)}`,
+            af.dataInicioIso
+          );
+        }
         break;
       case 'LTS':
         novoCodigo = 'LTS';
@@ -1075,6 +1445,11 @@ export function consolidarFrequenciaMensal(
       case 'CONVALESCENCA':
         novoCodigo = 'CV';
         destacarAmarelo = true;
+        adicionarObservacaoEvento(
+          obsList,
+          `CONVAL ${formatarPeriodoCurtoObs(af.dataInicioIso, dataTerminoEfetiva)}`,
+          af.dataInicioIso
+        );
         break;
       case 'NUPCIAS':
         novoCodigo = 'A';
@@ -1091,7 +1466,45 @@ export function consolidarFrequenciaMensal(
         destacarAmarelo = true;
         adicionarObservacaoEvento(obsList, 'LUTO', af.dataInicioIso);
         break;
-      case 'DISPOSICAO':
+      case 'DISPOSICAO': {
+        const descDispNorm = af.tipoDescricao
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (descDispNorm.includes('motorista')) {
+          const periodoBr = `${formatarDataBr(af.dataInicioIso)} a ${formatarDataBr(dataTerminoEfetiva)}`;
+          for (const dia of diasAfetados) {
+            const atual = dias[dia];
+            const ehCepBranco = cepBlankPorPmDia.has(`${af.reBase}_${dia}`);
+            if ((atual === 'A' && !amarelo[dia]) || (atual === '' && !ehCepBranco)) {
+              dias[dia] = '';
+              alerta[dia] = true;
+              adicionarDetalheDia(
+                af.reBase,
+                dia,
+                `Obs. Pág. 2 (Motorista Oficial): ${periodoBr} (verificar/preencher carga horária diária)`
+              );
+            } else {
+              adicionarDetalheDia(af.reBase, dia, `Obs. Pág. 2 (Motorista Oficial): ${periodoBr}`);
+            }
+          }
+          adicionarObservacaoEvento(
+            obsList,
+            `MOTORISTA OFICIAL ${formatarPeriodoCurtoObs(af.dataInicioIso, dataTerminoEfetiva)}`,
+            af.dataInicioIso
+          );
+          continue;
+        }
+        if (descDispNorm.includes('campeonato')) {
+          const periodoBr =
+            af.dataInicioIso === dataTerminoEfetiva
+              ? formatarDataBr(af.dataInicioIso)
+              : `${formatarDataBr(af.dataInicioIso)} a ${formatarDataBr(dataTerminoEfetiva)}`;
+          for (const dia of diasAfetados) {
+            adicionarDetalheDia(af.reBase, dia, `Obs. Pág. 2 (${af.tipoDescricao}): ${periodoBr}`);
+          }
+          continue;
+        }
         novoCodigo = 'A';
         adicionarObservacaoEvento(
           obsList,
@@ -1099,6 +1512,7 @@ export function consolidarFrequenciaMensal(
           af.dataInicioIso
         );
         break;
+      }
       case 'FOLGA':
         novoCodigo = 'A';
         adicionarObservacaoEvento(
@@ -1134,12 +1548,12 @@ export function consolidarFrequenciaMensal(
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .toLowerCase();
-        if (descCursoNorm.includes('habilit')) {
+        if (descCursoNorm.includes('fuzil')) {
           destacarAmarelo = true;
         }
         adicionarObservacaoEvento(
           obsList,
-          formatarObsCursoCurto(af.tipoDescricao, af.dataInicioIso, af.dataTerminoIso),
+          formatarObsCursoCurto(af.tipoDescricao, af.dataInicioIso, dataTerminoEfetiva),
           af.dataInicioIso
         );
         break;
@@ -1202,6 +1616,22 @@ export function consolidarFrequenciaMensal(
         });
       }
 
+      const periodoAfBr =
+        af.dataInicioIso === dataTerminoEfetiva
+          ? formatarDataBr(af.dataInicioIso)
+          : `${formatarDataBr(af.dataInicioIso)} a ${formatarDataBr(dataTerminoEfetiva)}`;
+
+      // Curso curto / treinamento / SAT nunca rebaixa um turno operacional maior ('2' ou '3') da Página 1 para '1'
+      if (
+        af.categoria === 'CURSO_CURTO' &&
+        ehCodigoServico(dias[dia]) &&
+        ehCodigoServico(novoCodigo) &&
+        Number(dias[dia]) > Number(novoCodigo)
+      ) {
+        adicionarDetalheDia(af.reBase, dia, `Pág. 2 (${af.tipoDescricao}): ${periodoAfBr}`);
+        continue;
+      }
+
       if (
         dias[dia] !== novoCodigo ||
         Boolean(amarelo[dia]) !== destacarAmarelo ||
@@ -1218,10 +1648,6 @@ export function consolidarFrequenciaMensal(
       } else {
         cepBlankPorPmDia.delete(pmDiaKey);
       }
-      const periodoAfBr =
-        af.dataInicioIso === dataTerminoEfetiva
-          ? formatarDataBr(af.dataInicioIso)
-          : `${formatarDataBr(af.dataInicioIso)} a ${formatarDataBr(dataTerminoEfetiva)}`;
       adicionarDetalheDia(af.reBase, dia, `Pág. 2 (${af.tipoDescricao}): ${periodoAfBr}`);
     }
 
@@ -1269,25 +1695,48 @@ export function consolidarFrequenciaMensal(
     for (const sobr of sobrs) {
       const codSobr = inferirCodigoSobrestamento(sobr.tipoDescricao);
       // Tipo A (pontual): todos os dias do sobrestamento; Tipo B (***): dia de início quando não estiver na Pág. 1
+      // Exceção: Sobrestamento Tipo B (***) imediatamente antes de CEP (no mesmo dia ou no dia seguinte, ex.: dom antes de seg)
+      // apenas libera as férias para o curso (não força código '1' sem horário explícito).
+      const temHorarioExplicito =
+        /\d{1,2}\s*(?:h|:)\s*\d{0,2}\s*(?:min)?\s*(?:às|as|ás|a|-|–)\s*\d{1,2}\s*(?:h|:)/i.test(
+          sobr.tipoDescricao
+        );
+      const pIniSobr = parseIsoDate(sobr.dataInicioIso);
+      const diaSeguinteSobrIso = pIniSobr
+        ? (() => {
+            const dt = new Date(pIniSobr.ano, pIniSobr.mes - 1, pIniSobr.dia + 1);
+            return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+          })()
+        : '';
+      const cepInicios = cepIniciosPorPm.get(reBase) || [];
+      const sobrestamentoParaCep =
+        Boolean(sobr.terminoIndeterminado) &&
+        !temHorarioExplicito &&
+        cepInicios.some(
+          (cepIni) => cepIni === sobr.dataInicioIso || (diaSeguinteSobrIso && cepIni === diaSeguinteSobrIso)
+        );
+
       const fimAplicacao = sobr.terminoIndeterminado
         ? sobr.dataInicioIso
         : sobr.dataTerminoIso || sobr.dataInicioIso;
       const diasSobr = iterarDiasNoMes(sobr.dataInicioIso, fimAplicacao, mes, ano);
 
       let alterouDiaSobr = false;
-      for (const dia of diasSobr) {
-        const temTurnoPag1 = turnosPag1PorPmDia.has(`${reBase}_${dia}`);
-        const ehCep = cepBlankPorPmDia.has(`${reBase}_${dia}`);
-        const ehCelulaLivre =
-          dias[dia] === 'A' ||
-          dias[dia] === 'F' ||
-          (dias[dia] === '' && Boolean(alerta[dia]) && !ehCep);
-        if (!temTurnoPag1 && ehCelulaLivre && !amarelo[dia]) {
-          dias[dia] = codSobr;
-          amarelo[dia] = false;
-          alerta[dia] = false;
-          alterouDiaSobr = true;
-          adicionarDetalheDia(reBase, dia, `Sobrestamento (cód. ${codSobr}): ${sobr.tipoDescricao}`);
+      if (!sobrestamentoParaCep) {
+        for (const dia of diasSobr) {
+          const temTurnoPag1 = turnosPag1PorPmDia.has(`${reBase}_${dia}`);
+          const ehCep = cepBlankPorPmDia.has(`${reBase}_${dia}`);
+          const ehCelulaLivre =
+            dias[dia] === 'A' ||
+            dias[dia] === 'F' ||
+            (dias[dia] === '' && Boolean(alerta[dia]) && !ehCep);
+          if (!temTurnoPag1 && ehCelulaLivre && !amarelo[dia]) {
+            dias[dia] = codSobr;
+            amarelo[dia] = false;
+            alerta[dia] = false;
+            alterouDiaSobr = true;
+            adicionarDetalheDia(reBase, dia, `Sobrestamento (cód. ${codSobr}): ${sobr.tipoDescricao}`);
+          }
         }
       }
 
@@ -1321,9 +1770,11 @@ export function consolidarFrequenciaMensal(
 
   for (const ext of extracoes) {
     for (const troca of ext.trocasEInversoes || []) {
-      const reA = normalizarReBase(troca.pmA.re);
-      const reB = normalizarReBase(troca.pmB.re);
-      const datasTodas = [...(troca.datasTrocaIso || [])];
+      const reA = resolverReBase(troca.pmA.re, troca.pmA.nome);
+      const reB = troca.pmB.re ? resolverReBase(troca.pmB.re, troca.pmB.nome) : '';
+      if (!reA && !reB) continue;
+      const incompleta = !reA || !reB;
+      const datasTodas = [...(troca.datasTrocaIso || []), ...(troca.datasCompensacaoIso || [])];
       if (troca.dataCompensacaoIso) datasTodas.push(troca.dataCompensacaoIso);
 
       const datasNoMes = Array.from(
@@ -1337,7 +1788,7 @@ export function consolidarFrequenciaMensal(
 
       if (datasNoMes.length === 0) continue;
 
-      const parOrdenado = [reA, reB].sort().join('_');
+      const parOrdenado = [reA || 'INCOMPLETO', reB || 'INCOMPLETO'].sort().join('_');
       const sig = `${troca.tipo}_${parOrdenado}_${datasNoMes.join(',')}`;
       if (!regrasMap.has(sig)) {
         regrasMap.set(sig, {
@@ -1347,7 +1798,8 @@ export function consolidarFrequenciaMensal(
           numeroObs: troca.numeroObs,
           textoOriginal: troca.textoOriginal,
           datasRelevantesIso: datasNoMes,
-          ativo: regrasAtivas[sig] ?? false,
+          ativo: incompleta ? false : (regrasAtivas[sig] ?? false),
+          incompleta: incompleta || undefined,
           trocaDados: troca,
         });
       }
@@ -1358,7 +1810,7 @@ export function consolidarFrequenciaMensal(
       if (diasMissao.length === 0) continue;
 
       const resOrdenados = (missao.policiais || [])
-        .map((p) => normalizarReBase(p.re))
+        .map((p) => resolverReBase(p.re, p.nome))
         .filter(Boolean)
         .sort()
         .join('_');
@@ -1381,15 +1833,24 @@ export function consolidarFrequenciaMensal(
     }
   }
 
-  const regrasObservacoes = Array.from(regrasMap.values()).sort((a, b) =>
-    (a.datasRelevantesIso[0] || '').localeCompare(b.datasRelevantesIso[0] || '')
-  );
+  const regrasObservacoes = Array.from(regrasMap.values()).sort((a, b) => {
+    const prioA = a.tipo === 'TROCA' || a.tipo === 'INVERSAO' ? 0 : 1;
+    const prioB = b.tipo === 'TROCA' || b.tipo === 'INVERSAO' ? 0 : 1;
+    if (prioA !== prioB) return prioA - prioB;
+    return (a.datasRelevantesIso[0] || '').localeCompare(b.datasRelevantesIso[0] || '');
+  });
+
+  // Na aplicação sobre a grade: Missões Extras rodam primeiro e Trocas/Inversões de Serviço rodam por último (prioridade máxima)
+  const regrasParaAplicacao = [
+    ...regrasObservacoes.filter((r) => r.tipo === 'MISSAO'),
+    ...regrasObservacoes.filter((r) => r.tipo === 'TROCA' || r.tipo === 'INVERSAO'),
+  ];
 
   // Apply active rules (and attach visual day details for all parsed Page 2 observations)
-  for (const regra of regrasObservacoes) {
+  for (const regra of regrasParaAplicacao) {
     if ((regra.tipo === 'TROCA' || regra.tipo === 'INVERSAO') && regra.trocaDados) {
-      const reA = normalizarReBase(regra.trocaDados.pmA.re);
-      const reB = normalizarReBase(regra.trocaDados.pmB.re);
+      const reA = resolverReBase(regra.trocaDados.pmA.re, regra.trocaDados.pmA.nome);
+      const reB = resolverReBase(regra.trocaDados.pmB.re, regra.trocaDados.pmB.nome);
       for (const dataIso of regra.datasRelevantesIso) {
         const parsed = parseIsoDate(dataIso);
         if (!parsed || parsed.mes !== mes || parsed.ano !== ano) continue;
@@ -1399,7 +1860,7 @@ export function consolidarFrequenciaMensal(
       }
     } else if (regra.tipo === 'MISSAO' && regra.missaoDados) {
       for (const pm of regra.missaoDados.policiais || []) {
-        const reBase = normalizarReBase(pm.re);
+        const reBase = resolverReBase(pm.re, pm.nome);
         if (!reBase) continue;
         for (const dataIso of regra.datasRelevantesIso) {
           const parsed = parseIsoDate(dataIso);
@@ -1416,8 +1877,8 @@ export function consolidarFrequenciaMensal(
     if (!regra.ativo) continue;
 
     if ((regra.tipo === 'TROCA' || regra.tipo === 'INVERSAO') && regra.trocaDados) {
-      const reA = normalizarReBase(regra.trocaDados.pmA.re);
-      const reB = normalizarReBase(regra.trocaDados.pmB.re);
+      const reA = resolverReBase(regra.trocaDados.pmA.re, regra.trocaDados.pmA.nome);
+      const reB = resolverReBase(regra.trocaDados.pmB.re, regra.trocaDados.pmB.nome);
       const diasA = diasPorPm.get(reA);
       const diasB = diasPorPm.get(reB);
       const obsA = obsPorPm.get(reA);
@@ -1433,7 +1894,11 @@ export function consolidarFrequenciaMensal(
         const codA = diasA[d];
         const codB = diasB[d];
 
-        if ((ehCodigoServico(codA) && codB === 'A') || (codA === 'A' && ehCodigoServico(codB))) {
+        if (
+          (ehCodigoServico(codA) && (codB === 'A' || codB === '')) ||
+          ((codA === 'A' || codA === '') && ehCodigoServico(codB)) ||
+          (ehCodigoServico(codA) && ehCodigoServico(codB) && codA !== codB)
+        ) {
           diasA[d] = codB;
           diasB[d] = codA;
           datasAlteradas.push(dataIso);
@@ -1460,7 +1925,7 @@ export function consolidarFrequenciaMensal(
       ) as CodigoFrequencia;
 
       for (const pm of regra.missaoDados.policiais || []) {
-        const reBase = normalizarReBase(pm.re);
+        const reBase = resolverReBase(pm.re, pm.nome);
         const dias = diasPorPm.get(reBase);
         const amarelo = amareloPorPm.get(reBase);
         const alerta = alertaAusenciaPorPm.get(reBase);
@@ -1570,6 +2035,15 @@ export function consolidarFrequenciaMensal(
     const diasAfetados = iterarDiasNoMes(extra.dataInicioIso, fimIso, mes, ano);
     if (diasAfetados.length === 0) continue;
 
+    const obsExtraNorm = (extra.observacao || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    const ehDiariaExtra =
+      extra.tipo === 'DIARIA_DILIGENCIA' ||
+      ((extra.tipo === '0' || extra.tipo === '1') &&
+        (obsExtraNorm.includes('diaria') || obsExtraNorm.includes('diligencia')));
+
     for (const dia of diasAfetados) {
       const atual = dias[dia];
       const ehBrancoIntencional =
@@ -1584,42 +2058,175 @@ export function consolidarFrequenciaMensal(
         ehBrancoIntencional;
       if (!extra.sobrescrever && temAfastamentoForte) continue;
 
-      switch (extra.tipo) {
-        case 'REGIME_5X2':
-          dias[dia] = isFimDeSemana(ano, mes, dia) ? 'A' : '1';
-          amarelo[dia] = false;
-          break;
-        case 'A_AMARELO':
-          dias[dia] = 'A';
-          amarelo[dia] = true;
-          break;
-        case 'DS':
-        case 'CV':
-        case 'LP':
-        case 'LTS':
-          dias[dia] = extra.tipo;
-          amarelo[dia] = true;
-          break;
-        case 'BRANCO':
-          dias[dia] = '';
-          amarelo[dia] = false;
-          break;
-        default:
-          dias[dia] = extra.tipo;
-          amarelo[dia] = false;
-          break;
+      if (ehDiariaExtra) {
+        dias[dia] = '0';
+        amarelo[dia] = false;
+      } else {
+        switch (extra.tipo) {
+          case 'DIARIA_DILIGENCIA':
+            dias[dia] = '0';
+            amarelo[dia] = false;
+            break;
+          case 'REGIME_5X2':
+            dias[dia] = isFimDeSemana(ano, mes, dia) ? 'A' : '1';
+            amarelo[dia] = false;
+            break;
+          case 'A_AMARELO':
+            dias[dia] = 'A';
+            amarelo[dia] = true;
+            break;
+          case 'DS':
+          case 'CV':
+          case 'LP':
+          case 'LTS':
+            dias[dia] = extra.tipo;
+            amarelo[dia] = true;
+            break;
+          case 'BRANCO':
+            dias[dia] = '';
+            amarelo[dia] = false;
+            break;
+          default:
+            dias[dia] = extra.tipo;
+            amarelo[dia] = false;
+            break;
+        }
       }
       alerta[dia] = false;
+      marcarOrigemDia(reBase, dia, 'EXTRA');
       adicionarDetalheDia(
         reBase,
         dia,
-        `Lançamento Extra (${extra.tipo}): ${extra.observacao?.trim() || 'Sem observação'}`
+        ehDiariaExtra
+          ? `Lançamento Extra (Diária Diligência — cód. 0): ${extra.observacao?.trim() || 'DIÁRIA DILIGÊNCIA'}`
+          : `Lançamento Extra (${extra.tipo}): ${extra.observacao?.trim() || 'Sem observação'}`
       );
     }
 
     if (extra.observacao && extra.observacao.trim()) {
       adicionarObservacaoEvento(obsList, extra.observacao.trim(), extra.dataInicioIso);
+    } else if (ehDiariaExtra) {
+      const periodo = formatarPeriodoCurtoObs(extra.dataInicioIso, fimIso);
+      adicionarObservacaoEvento(obsList, `DIÁRIA DILIGÊNCIA ${periodo}`, extra.dataInicioIso);
     }
+  }
+
+  // 7.6 Apply Approved Ordens de Serviço alterations (only items explicitly approved by the user)
+  for (const alt of alteracoesOsAprovadas) {
+    const reBase = normalizarReBase(alt.reBase);
+    const dias = diasPorPm.get(reBase);
+    const amarelo = amareloPorPm.get(reBase);
+    const alerta = alertaAusenciaPorPm.get(reBase);
+    const obsList = obsPorPm.get(reBase);
+    if (!dias || !amarelo || !alerta || !obsList) continue;
+    if (alt.dia < 1 || alt.dia > totalDiasMes) continue;
+
+    dias[alt.dia] = alt.codigoDepois;
+    if (alt.destacarAmarelo !== undefined) {
+      amarelo[alt.dia] = alt.destacarAmarelo;
+    } else if (
+      alt.codigoDepois === 'LP' ||
+      alt.codigoDepois === 'LTS' ||
+      alt.codigoDepois === 'DS' ||
+      alt.codigoDepois === 'CV'
+    ) {
+      amarelo[alt.dia] = true;
+    } else {
+      amarelo[alt.dia] = false;
+    }
+    if (alt.destacarVermelho !== undefined) {
+      alerta[alt.dia] = alt.destacarVermelho;
+    } else {
+      alerta[alt.dia] = false;
+    }
+    marcarOrigemDia(reBase, alt.dia, 'OS');
+    adicionarDetalheDia(reBase, alt.dia, alt.detalheHover);
+    if (alt.observacao && alt.observacao.trim()) {
+      adicionarObservacaoEvento(obsList, alt.observacao.trim(), alt.sortKeyObs || alt.dataIso);
+    }
+  }
+
+  // 7.7 Attach informative-only OS details to cell hover tooltips (no code changes)
+  for (const infoOs of detalhesOsInformativos) {
+    const reBase = normalizarReBase(infoOs.reBase);
+    if (!ativosMap.has(reBase)) continue;
+    adicionarDetalheDia(reBase, infoOs.dia, infoOs.texto);
+  }
+
+  // 7.8 Apply SIPA Diárias Diligências automatically (no approval needed; deduplicated per officer + date)
+  const ativosPorSemZeros = new Map<string, string>();
+  for (const rb of ativosMap.keys()) {
+    ativosPorSemZeros.set(chaveReSemZeros(rb), rb);
+  }
+
+  const sipaVistos = new Set<string>();
+  const sipaDiasPorPm = new Map<string, string[]>();
+  for (const reg of diariasSipa) {
+    const reRaw = normalizarReBase(reg.reBase || reg.re);
+    const reBase = ativosMap.has(reRaw)
+      ? reRaw
+      : ativosPorSemZeros.get(chaveReSemZeros(reRaw)) || '';
+    if (!reBase || !ativosMap.has(reBase)) continue;
+    const parsed = parseIsoDate(reg.dataDeslocamentoIso);
+    if (!parsed || parsed.mes !== mes || parsed.ano !== ano) continue;
+
+    const dedupKey = `${reBase}_${reg.dataDeslocamentoIso}`;
+    if (sipaVistos.has(dedupKey)) continue;
+    sipaVistos.add(dedupKey);
+
+    const dias = diasPorPm.get(reBase);
+    const amarelo = amareloPorPm.get(reBase);
+    const alerta = alertaAusenciaPorPm.get(reBase);
+    if (!dias || !amarelo || !alerta) continue;
+
+    dias[parsed.dia] = '0';
+    amarelo[parsed.dia] = false;
+    alerta[parsed.dia] = false;
+    marcarOrigemDia(reBase, parsed.dia, 'SIPA');
+
+    const partesDetalhe: string[] = [];
+    if (reg.numeroDiaria) partesDetalhe.push(reg.numeroDiaria);
+    if (reg.destino) partesDetalhe.push(reg.destino);
+    if (reg.statusAtual) partesDetalhe.push(reg.statusAtual);
+    const cab = partesDetalhe.length > 0 ? ` (${partesDetalhe.join(' • ')})` : '';
+    adicionarDetalheDia(
+      reBase,
+      parsed.dia,
+      `SIPA Diária Diligência — cód. 0${cab}: ${reg.motivo || 'Solicitação de Diária Diligência'}`
+    );
+
+    const listaDatas = sipaDiasPorPm.get(reBase) || [];
+    listaDatas.push(reg.dataDeslocamentoIso);
+    sipaDiasPorPm.set(reBase, listaDatas);
+  }
+
+  for (const [reBase, datasIso] of sipaDiasPorPm.entries()) {
+    const obsList = obsPorPm.get(reBase);
+    if (!obsList || datasIso.length === 0) continue;
+    const ordenadas = [...datasIso].sort();
+    // Agrupa dias consecutivos ou lista datas curtas (ex.: "DIÁRIA DILIGÊNCIA 25 À 26NOV" ou "DIÁRIA DILIGÊNCIA 09NOV26")
+    const pFirst = parseIsoDate(ordenadas[0]);
+    const pLast = parseIsoDate(ordenadas[ordenadas.length - 1]);
+    let ehConsecutivo = ordenadas.length > 1 && Boolean(pFirst && pLast);
+    if (ehConsecutivo) {
+      for (let i = 1; i < ordenadas.length; i++) {
+        const a = parseIsoDate(ordenadas[i - 1])!;
+        const b = parseIsoDate(ordenadas[i])!;
+        const diffMs =
+          new Date(b.ano, b.mes - 1, b.dia).getTime() - new Date(a.ano, a.mes - 1, a.dia).getTime();
+        if (Math.round(diffMs / 86400000) !== 1) {
+          ehConsecutivo = false;
+          break;
+        }
+      }
+    }
+    const labelDatas =
+      ordenadas.length === 1
+        ? formatarDataCurtaObs(ordenadas[0])
+        : ehConsecutivo
+          ? formatarPeriodoCurtoObs(ordenadas[0], ordenadas[ordenadas.length - 1])
+          : ordenadas.map(formatarDataCurtaObs).join(', ');
+    adicionarObservacaoEvento(obsList, `DIÁRIA DILIGÊNCIA ${labelDatas}`, ordenadas[0]);
   }
 
   // 8. Build final rows with manual cell overrides, chronological OBSERVAÇÃO & live totals
@@ -1629,6 +2236,7 @@ export function consolidarFrequenciaMensal(
     const dias = { ...(diasPorPm.get(entry.reBase) || {}) };
     const diasDestaqueAmarelo = { ...(amareloPorPm.get(entry.reBase) || {}) };
     const diasAlertaAusencia = { ...(alertaAusenciaPorPm.get(entry.reBase) || {}) };
+    const diasOrigem: Record<number, OrigemCelulaDia> = { ...(origemPorPm.get(entry.reBase) || {}) };
     const rawDetalhes = detalhesPorPm.get(entry.reBase) || {};
     const diasDetalhes: Record<number, string[]> = {};
     for (let d = 1; d <= totalDiasMes; d++) {
@@ -1640,12 +2248,14 @@ export function consolidarFrequenciaMensal(
     for (let d = 1; d <= totalDiasMes; d++) {
       const manualKey = `${entry.reBase}_${d}`;
       if (edicoesManuais[manualKey] !== undefined) {
+        const anterior = dias[d];
         const codManual = edicoesManuais[manualKey];
         dias[d] = codManual;
         diasAlertaAusencia[d] = false;
+        diasOrigem[d] = 'MANUAL';
         if (codManual === 'LP' || codManual === 'LTS' || codManual === 'DS' || codManual === 'CV') {
           diasDestaqueAmarelo[d] = true;
-        } else if (codManual !== 'A') {
+        } else if (!(codManual === 'A' && anterior === 'A')) {
           diasDestaqueAmarelo[d] = false;
         }
         diasDetalhes[d] = [...(diasDetalhes[d] || []), 'Editado manualmente na grade'];
@@ -1686,6 +2296,7 @@ export function consolidarFrequenciaMensal(
       diasDestaqueAmarelo,
       diasAlertaAusencia,
       diasDetalhes,
+      diasOrigem,
       meiaDA,
       aa,
       observacao: observacaoFinal,

@@ -413,7 +413,13 @@ REGRAS ESTRITAS DE EXTRAÇÃO:
    - trocasEInversoes: extraia todas as observações de troca ou inversão de serviço.
    - missoesExtras: extraia missões especiais (motorista de Oficial, escolta ENEM, Eleição, Campeonato Desportivo, Câmara Temática, Habilitação AIN, turno especial CCO AutoBan).
    - regimes5x2: extraia observações que determinem regime 5x2 (08h às 18h) a partir de determinada data.
-   - adidosExternos: extraia SOMENTE adidos administrativos externos (EM/P1..P6, EM P/4, EM P/5, EM/SetCor ou CPRv). NUNCA inclua policiais adidos ao Pelotão TOR.`;
+   - adidosExternos: extraia SOMENTE adidos administrativos externos (EM/P1..P6, EM P/4, EM P/5, EM/SetCor ou CPRv). NUNCA inclua policiais adidos ao Pelotão TOR.
+
+5. MODELO DE 1 PÁGINA DO PELOTÃO TOR (GRUPO TÁTICO OSTENSIVO RODOVIÁRIO):
+   - Na escala do TOR, a grade (VTR TOR com horários por coluna, ex.: 05h45min às 18h00min = 2, 13h45min às 02h00min = 2, 17h45min às 06h00min = 2), o quadro de AFASTAMENTOS/CURSOS/DISPENSAS/OUTROS, as OBSERVAÇÕES E ALTERAÇÕES e a RESTRIÇÃO SERVIÇO ficam TODOS na mesma Página 1.
+   - IGNORE a linha "CMT DE PELOTÃO" e quaisquer Oficiais (Cel, Ten Cel, Maj, Cap, 1º Ten, 2º Ten, Asp Of) na escala TOR, pois a frequência dos Oficiais já é contabilizada em outras planilhas.
+   - Classifique "CURSO EEF" (ou curso com término ***) como CURSO_LONGO com terminoIndeterminado: true.
+   - Ignore os quadros "VIATURAS A DISPOSIÇÃO", "CONTATO TELEFÔNICO", "EFETIVO", "CONTROLE ESTÁGIO", "LEGENDA" e "EFETIVO ADIDO" (NÃO inclua EFETIVO ADIDO do TOR em adidosExternos).`;
 
     const solicitarExtracao = (modelName: string, useThinkingLevel: boolean) =>
       ai.models.generateContent({

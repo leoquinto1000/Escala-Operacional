@@ -557,10 +557,18 @@ export function consolidarFrequenciaMensal(
     registrarDoPdf(postoGrad, re, nome, arquivoNome, permitirMesmoSeAdido);
   };
 
-  // Pass B1: afastamentos da Página 2 (férias, CEP, folgas, etc.)
+  // Pass B1: afastamentos da Página 2 (férias, CEP, curso EEF, folgas, etc.)
   for (const ext of extracoes) {
     for (const afast of ext.afastamentosPagina2 || []) {
-      const diasAfetados = iterarDiasNoMes(afast.dataInicioIso, afast.dataTerminoIso, mes, ano);
+      const fimParaFiltro =
+        afast.terminoIndeterminado &&
+        (afast.categoria === 'CURSO_LONGO' ||
+          afast.categoria === 'CONVALESCENCA' ||
+          afast.categoria === 'LTS' ||
+          afast.categoria === 'DISPOSICAO')
+          ? ultimoDiaMesIso
+          : afast.dataTerminoIso;
+      const diasAfetados = iterarDiasNoMes(afast.dataInicioIso, fimParaFiltro, mes, ano);
       if (diasAfetados.length === 0) continue;
       registrarComDeteccaoTypoRe(afast.postoGrad, afast.re, afast.nome, ext.arquivoNome, false);
     }
@@ -1154,21 +1162,28 @@ export function consolidarFrequenciaMensal(
     const obsList = obsPorPm.get(af.reBase);
     if (!entry || !dias || !amarelo || !alerta || !obsList || entry.isAdidoCprv) continue;
 
-    // Resolver data de término para Convalescença / LTS sem data final (em branco ou ***)
+    // Resolver data de término para Convalescença / LTS / Curso Longo sem data final (em branco ou ***)
     let dataTerminoEfetiva = af.dataTerminoIso;
     if (
-      (af.categoria === 'CONVALESCENCA' || af.categoria === 'LTS') &&
+      (af.categoria === 'CONVALESCENCA' ||
+        af.categoria === 'LTS' ||
+        af.categoria === 'CURSO_LONGO') &&
       af.terminoIndeterminado
     ) {
-      let fimCandidato = af.maxPeriodoFimPdf && af.maxPeriodoFimPdf >= af.dataInicioIso
-        ? af.maxPeriodoFimPdf
-        : ultimoDiaMesIso;
+      let fimCandidato =
+        af.categoria === 'CURSO_LONGO'
+          ? ultimoDiaMesIso
+          : af.maxPeriodoFimPdf && af.maxPeriodoFimPdf >= af.dataInicioIso
+            ? af.maxPeriodoFimPdf
+            : ultimoDiaMesIso;
 
       // Se houver Restrição Médica iniciada após o início da Conval/LTS, encerra a Conval/LTS nessa data
-      const restricoes = restricoesPorPm.get(af.reBase) || [];
-      const restPosterior = restricoes.find((rIso) => rIso >= af.dataInicioIso);
-      if (restPosterior && restPosterior < fimCandidato) {
-        fimCandidato = restPosterior;
+      if (af.categoria !== 'CURSO_LONGO') {
+        const restricoes = restricoesPorPm.get(af.reBase) || [];
+        const restPosterior = restricoes.find((rIso) => rIso >= af.dataInicioIso);
+        if (restPosterior && restPosterior < fimCandidato) {
+          fimCandidato = restPosterior;
+        }
       }
 
       // Nunca sobrescrever dia em que o policial já voltou a ser escalado na Página 1
@@ -1187,9 +1202,9 @@ export function consolidarFrequenciaMensal(
       dataTerminoEfetiva = fimCandidato;
     }
 
-    // Para CEP/Curso Longo que termina na sexta-feira dentro do mês atual, estender até domingo (+2 dias)
+    // Para CEP/Curso Longo com término definido na sexta-feira dentro do mês atual, estender até domingo (+2 dias)
     // caso o policial não esteja escalado na Página 1 no sábado nem no domingo (ex.: 08/05 sex -> 10/05 dom)
-    if (af.categoria === 'CURSO_LONGO' && dataTerminoEfetiva) {
+    if (af.categoria === 'CURSO_LONGO' && !af.terminoIndeterminado && dataTerminoEfetiva) {
       const pFimCep = parseIsoDate(dataTerminoEfetiva);
       if (pFimCep && pFimCep.ano === ano && pFimCep.mes === mes) {
         const dtFimCep = new Date(pFimCep.ano, pFimCep.mes - 1, pFimCep.dia);
@@ -1595,7 +1610,7 @@ export function consolidarFrequenciaMensal(
         break;
       }
       case 'CURSO_LONGO': {
-        // Curso externo (CEP): células em branco sinalizadas em vermelho durante todo o período
+        // Curso externo (CEP / CURSO EEF): células em branco sinalizadas em vermelho durante todo o período
         novoCodigo = '';
         destacarVermelho = true;
         const descUpper = af.tipoDescricao.toUpperCase();
@@ -1607,11 +1622,10 @@ export function consolidarFrequenciaMensal(
           adicionarObservacaoEvento(obsList, 'SOBRESTADO CEP', af.dataInicioIso);
         } else {
           const labelLongo = descUpper.includes('CEP') ? 'CEP' : descUpper;
-          adicionarObservacaoEvento(
-            obsList,
-            `${labelLongo} ATÉ ${formatarDiaMesCurto(af.dataTerminoIso)}`,
-            af.dataInicioIso
-          );
+          const textoObsLongo = af.terminoIndeterminado
+            ? `${labelLongo} A CONTAR DE ${formatarDataCurtaObs(af.dataInicioIso)}`
+            : `${labelLongo} ATÉ ${formatarDiaMesCurto(af.dataTerminoIso)}`;
+          adicionarObservacaoEvento(obsList, textoObsLongo, af.dataInicioIso);
         }
         break;
       }

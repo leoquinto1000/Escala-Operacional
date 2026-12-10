@@ -92,6 +92,7 @@ function derivarCodigoOpm(opm: string): string {
 }
 
 function formatarSlugOpmArquivo(opm: string): string {
+  if (/\bTOR\b/i.test(opm)) return 'TOR';
   const mPel = opm.match(/(\d)[º°]?\s*Pel/i);
   if (mPel) return `${mPel[1]}_Pel`;
   const limpo = opm
